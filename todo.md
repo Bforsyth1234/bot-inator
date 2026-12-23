@@ -77,7 +77,7 @@ views (e.g. in `SettingsView.swift` / `ToolManagerView.swift`) at wave
 close, so parallel slots never share `main.py` or a view file.
 ============================================================ -->
 
-Next ID: #155
+Next ID: #156
 Legend: `[ ]` todo · `[~]` in progress · `[~] live` built, waiting on its live check · `[x]` done (move to DONE.md)
 
 ## Wave plan
@@ -1227,6 +1227,29 @@ Verify:
 ⚬ Tests with a fake GitHub client: idea card approved → one issue created with `agent` label; idea card denied → no API call; ready PR → one card, deduped across polls; `needs-info` issue → question card; Approve / Request changes each go through an approval_request. Non-vacuous per rule 5.
 ⚬ pytest gate (rule 8); Swift typecheck for the card view.
 ⚬ Live (user): on a repo with foreman-inator installed, approve an idea card → issue appears labeled `agent` by the user → worker picks it up → "PR ready" card → Request changes from the iPhone remote → new attempt starts.
+Deviations:
+
+#155 — Connect to Skyfall over MCP, so bot-inator can click and type in apps [ ]
+Wave: _ · Agent: _ · Added: 2026-12-23 · Source: user
+Ask: "add a todo item for connecting to skyfall over mcp". Skyfall (https://github.com/PycKamil/skyfall, MIT, alpha) is a local macOS computer-use app. bot-inator notices the task; Skyfall does the clicking and typing, which no bot-inator built-in does.
+Context (Skyfall README at v0.3.0 and our code, read 2026-12-23; nothing run):
+⚬ Skyfall is a stdio MCP server, off until Settings › Agents turns it on: command `/Applications/Skyfall.app/Contents/MacOS/Skyfall`, args `["--mcp"]`. That fits the #69 client (`ai/mcp_client.py`), so a basic connection may need no code.
+⚬ Tools: `look`, `click`, `type`, `scroll`, `press`, `drag`, `open`, `screenshot`, `stop`. `look` returns text with control ids such as `[e12]`; the others act on those ids.
+⚬ Skyfall has its own gates: Allow per app, and a click for each risky step. Reading needs no Allow. It refuses to act in terminals, System Settings and password apps.
+BLOCKED ON: macOS 27 on the user's Mac (Skyfall needs it; this Mac was on 26.6.2 on 2026-12-23). bot-inator itself keeps supporting macOS 14+; Skyfall stays optional.
+OPEN QUESTIONS (user, before building past step 1):
+1. Approvals. Each `click` / `type` gets a bot-inator card, and Skyfall may ask too, so a five-step task can mean ten prompts. "Runs without asking" does not avoid it: `look` marks the turn as having read outside text (#81), after which marked MCP tools ask again. Suggested: keep a card per step first. One card for a whole plan would amend invariant 7a and needs the user's explicit yes.
+2. Cloud engine. What `look` reads goes to the main engine. Suggested: with a cloud main engine, keep the Skyfall tools off unless the personal-text opt-in is on (7c); redaction alone may not be enough for a whole window.
+Files: TBD at scheduling. Step 1: none expected. Step 2 likely `ai/mcp_client.py`, `McpServersView.swift` and a new test file.
+Approach:
+⚬ Step 1, spike with no code: add the server in Tool Manager → MCP servers, enable `look`, `click`, `type` and `stop`, try one task from Chat, and write down what breaks.
+⚬ Step 2, fix what the spike shows. Likely: (a) `call_timeout` is 60 s and may run out while Skyfall waits for the user's click; allow a longer timeout per server, and never auto-retry a timed-out action, since it may have run. (b) `_untrusted` cuts results at 20,000 characters, which could drop controls at the end of a big window; prefer `look` with `find`. (c) `screenshot` is no use yet: `_result_text` replaces images with "[image omitted]"; leave it off.
+⚬ Step 3, a "Skyfall" preset in the MCP servers view: shown when the app is installed, fills in the command, enables nothing by itself.
+⚬ Fallback: if the local 8B model can't chain look → click → type reliably, offer it only with a stronger main engine, or drop the item.
+Verify:
+⚬ Tests with a fake stdio server exposing the same tool names: `click` raises a card; declined → no call reaches the server; after `look`, a "runs without asking" `click` still raises a card; a timed-out `click` is not retried. Non-vacuous per rule 5.
+⚬ pytest gate (rule 8); Swift typecheck if the preset is built.
+⚬ Live (user, macOS 27): in Chat, "make a note in Notes that says hello" through Skyfall → cards appear, the note exists, the Privacy ledger lists the MCP calls; deny one step → nothing further is clicked; quit Skyfall → a clear "server is down" error.
 Deviations:
 
 ### Security and providers
