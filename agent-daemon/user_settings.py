@@ -87,6 +87,14 @@ ALLOWED_KEYS = frozenset({
     "AGENT_WEEKLY_REPORT",
     "AGENT_WEEKLY_REPORT_TIME",
     "AGENT_WEEKLY_REPORT_DAY",
+    # foreman-inator (#154): "1"/"0" (default off, 7c), a JSON list of
+    # "owner/name" ("[]" = none), the foreman bot's login and the seconds
+    # between polls (default 120, at least 60). Read live by
+    # ai.github_client. No token: the user's own ``gh`` login is used.
+    "AGENT_FOREMAN",
+    "AGENT_FOREMAN_REPOS",
+    "AGENT_FOREMAN_BOT_LOGIN",
+    "AGENT_FOREMAN_POLL_SECONDS",
 }) | providers.vision_env_keys() | providers.preset_env_keys()  # <PRESET>_API_KEY / _API_BASE / _<ROLE>_MODEL (#97)
 PROVIDERS = providers.PROVIDERS
 

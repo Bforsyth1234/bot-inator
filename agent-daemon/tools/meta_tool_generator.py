@@ -813,12 +813,16 @@ def _format_available_tools_context() -> str:
         builtin_names = getattr(_ORCHESTRATOR, "_builtin_tool_names", frozenset())
         dynamic_names = getattr(_ORCHESTRATOR, "_dynamic_tool_names", set())
 
+    from tools.github_issues import TOOL_NAMES as github_names
+
     builtin_lines: list[str] = []
     dynamic_lines: list[str] = []
     mcp_lines: list[str] = []
     for tool_obj in all_tools:
         name = getattr(tool_obj, "name", getattr(tool_obj, "__name__", ""))
-        if not name:
+        if not name or name in github_names:
+            # #154: a generated tool may not call these (each post needs its
+            # own card), so they are not offered to the drafter.
             continue
         is_mcp = (
             name not in builtin_names and name not in dynamic_names

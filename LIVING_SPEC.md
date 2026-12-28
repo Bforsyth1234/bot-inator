@@ -189,6 +189,34 @@ came from the phone, and then waits up to 15 minutes; the phone's answer
 resolves the same future the Mac card waits on, and an `approval_resolved`
 frame closes the Mac card.
 
+**foreman-inator (#154).** Off by default (`AGENT_FOREMAN`, 7c).
+[foreman-inator](https://github.com/Bforsyth1234/foreman-inator) turns a
+GitHub issue labeled `agent` into a pull request; bot-inator is an optional
+client that talks only to GitHub, never to the worker.
+
+1. **As the user.** Every call goes through the user's own `gh` login, only for
+   the repositories listed in Settings, and is a ledger row (kind `github`). No
+   token is stored. Labels, reviews and comments are made as the user, because
+   foreman-inator ignores an `agent` label anyone else added; the card says so.
+2. **A card each time.** Opening an issue, reviewing a pull request and
+   commenting each need their own card: never a standing rule, Always allow, the
+   countdown, a bundle or a generated tool (trusted ones included).
+3. **It never merges.** There is no merge call. Approving a pull request that
+   has auto-merge on would merge it, so that is refused and left to GitHub.
+4. **The watcher's cards have no model in the loop.** A pull request that is
+   ready, or a question on an issue, becomes one card built by code
+   (`ai/foreman_cards.py`), so it has no origin notes. The events reach no idea
+   source either. An edit on the card changes the decision and the comment only.
+   When the item is merged, closed, answered or gets a newer commit, its card is
+   withdrawn (as for Stop) and nothing on it runs. A model that calls these tools
+   in a turn goes through the normal gate, with origin notes if it read outside
+   text (`foreman_status` counts as such).
+5. **From the phone** (part of the iPhone remote's consent rule above, and only
+   for a `review_pull_request` card): `changes <code> <comment>` approves that
+   card with the decision "request changes" and that comment. `yes <code>`
+   approves the pull request; when auto-merge is on, a bare `yes` is refused. A question's
+   card is not mirrored, since a `yes` would post nothing.
+
 **Watch me (#84).** A recording is explicit (menu item or ⌃⌥⌘R) and stops
 by itself after 5 minutes. While it runs it takes events first, before #87
 delivery and any rule: step events are recorded (memory only, never the
@@ -226,7 +254,10 @@ iMessage / calendar) or when a tool that returns outside text ran in it
 `list_events`, `read_front_window`, any MCP tool). In a marked turn a
 read-only tool that writes state (`remember_preference`, an MCP tool the
 user marked "runs without asking") loses its bypass and raises a card. The
-shield can only ADD a card, never remove one. Every card in a marked turn
+shield can only ADD a card, never remove one. Skyfall's tools (#155)
+follow the same rules: one card per step, on top of Skyfall's own questions.
+Their cards say what the control is, in words read from the screen; an id the
+window describes in two ways is shown as unclear. Every card in a marked turn
 carries `origin_notes`: what was read, and for each target argument (`to`,
 `path`, `url`, `preference`, ...) whether it came "from you", "from the
 email, not from you", or was written by the assistant. The text kept for
@@ -385,7 +416,8 @@ Wave 16 frames:
   approved | declined | timed_out | withdrawn, note?}`: sent for every card once it is
   answered (from any window or the phone) or times out; a client still
   showing that card closes it without answering. `withdrawn` (#143): the
-  chat turn that opened it was stopped; also sent for a code-review card.
+  chat turn that opened it was stopped; also sent for a code-review card, and
+  for a foreman-inator card whose item no longer waits (#154; `note` says which).
 - `notice.action` may be `{kind: "undo", entry_id}` (#78): the "Done
   automatically" notice of a standing-rule run; the banner's Undo calls
   `POST /api/rules/runs/{entry_id}/undo`. `open_settings` keeps
@@ -486,9 +518,10 @@ Approval flow:
 9. Right-moment delivery (#87): `Orchestrator._handle_event` asks
    `ai.delivery.Delivery.decide` before anything else (no thought, no
    observer, no model call, no activity row while paused). Agent-initiated
-   events (`pattern_detected`, `mail_received`, `imessage_received`, `file`)
-   are held during a timed calendar event, screen sharing, typing (key in the
-   last 3 s) or Pause, and released one at a time when free; a held offer
+   events (`pattern_detected`, `mail_received`, `imessage_received`, `file`,
+   and #154's `foreman_pr_ready` / `foreman_needs_info`, which are never capped,
+   do not count toward the cap and keep for 7 days) are held during a timed
+   calendar event, screen sharing, typing (key in the last 3 s) or Pause, and released one at a time when free; a held offer
    expires after its shelf life (recorded as `expired` in #79, never
    `timed_out`). Past the daily cap (default 8 cards) an idea goes to the
    Inbox instead of a window. The cap is an idea limit: ambient cards (mail,
@@ -659,6 +692,11 @@ return the deterministic report; `POST /api/weekly-report/run` returns
 `{status, sent, report}` and publishes a `weekly_report` event unless the
 week is empty.
 
+`GET` / `PUT /api/foreman` (`routes/foreman.py`, #154) reads and saves
+`{enabled, repos, bot_login, poll_seconds}` (GET also has `locked`, `gh`,
+`last_poll`, `last_error`, `ready`, `needs_info`), live;
+`POST /api/foreman/poll` looks at GitHub now, only while it is on.
+
 `GET` / `PUT /api/web-search` (`routes/web_search.py`, #124) reads
 `{enabled, provider, has_brave_key, no_key_provider, locked_fields}` and
 saves `{enabled?, brave_key?}` (empty removes the key). The key is
@@ -705,6 +743,15 @@ write-only; a save is mirrored into `os.environ` so it applies at once.
 |                               | ending at the report moment. An empty week sends   |
 |                               | nothing. The orchestrator shows the text as a      |
 |                               | thought + notification, never runs the agent.      |
+| `events/foreman_watcher.py`   | #154: polls GitHub read-only every                 |
+|                               | AGENT_FOREMAN_POLL_SECONDS (120) while             |
+|                               | AGENT_FOREMAN=1. One `foreman_pr_ready` event per  |
+|                               | pull request and head commit, one                  |
+|                               | `foreman_needs_info` per question; `on_cleared`    |
+|                               | when the item is done. State in                    |
+|                               | `~/.bot-inator/foreman_state.json` (0600,          |
+|                               | `AGENT_FOREMAN_STATE_PATH`); a card never answered |
+|                               | is announced once more after a restart.            |
 | `events/daily_brief.py`       | One `daily_brief` event a day at                   |
 |                               | AGENT_DAILY_BRIEF_TIME (08:00) unless              |
 |                               | AGENT_DAILY_BRIEF=0; same-day catch-up; state in   |
@@ -797,6 +844,19 @@ write-only; a save is mirrored into `os.environ` so it applies at once.
 |                               | gated unless the user marks one "runs without      |
 |                               | asking". Notice `mcp_server_down:<server>:<n>`.    |
 |                               | `routes/mcp.py` (#69).                             |
+| `ai/skyfall.py`               | What the MCP client knows about Skyfall, the app   |
+|                               | that clicks and types (#155): a 300 s call limit,  |
+|                               | a chat Stop sent on as its `stop`, 14 chat steps,  |
+|                               | only an immediate repeat skipped, and `ScreenIds`, |
+|                               | which names the control on the approval card.       |
+| `ai/github_client.py`         | #154: the few GitHub calls, each one `gh api`      |
+|                               | process (argv list, text on stdin) with a ledger   |
+|                               | row; refuses when off or when the repository is    |
+|                               | not listed.                                        |
+| `ai/foreman_cards.py`         | #154: builds the watcher's cards and the approved  |
+|                               | call's arguments. Used by                          |
+|                               | `Orchestrator._handle_foreman_event` and           |
+|                               | `withdraw_foreman_card`.                           |
 | `ai/orchestrator.py`          | Event loop, tool gating, subscriber fan-out,       |
 |                               | dynamic-tool hot-reload (`load_dynamic_tools`).    |
 | `ai/pattern_recognizer.py`    | Rolling 50-event deque fed by the orchestrator;    |
@@ -895,6 +955,8 @@ write-only; a save is mirrored into `os.environ` so it applies at once.
 |                               | `chat.db`, mirrors eligible cards with a code,     |
 |                               | answers phone turns (`source: "remote"`); excluded |
 |                               | from `imessage_received`; `routes/remote.py`.      |
+|                               | `changes <code> <comment>` on a pull request       |
+|                               | review card (#154).                                |
 | `events/meeting_notes.py`     | #86 meeting notes: offer at prep time, stop timer, |
 |                               | transcript (0600, `~/.bot-inator/meetings/`) → one |
 |                               | prepared offer; local engines only;                |
@@ -1050,6 +1112,17 @@ bypass the approval gate and run inline; all other tools still emit an
 |                    |           | Several matches: the model must ask which. Result |
 |                    |           | is the placeholder for a cloud engine (#52).      |
 | `weekly_report`    | ✅         | #128. The week's counts (`weeks_ago` 0-3).        |
+| `open_github_issue` |           | #154. Off until `AGENT_FOREMAN=1` (7c). One issue |
+|                    |           | in a listed repository, by default labeled        |
+|                    |           | `agent` (and `tier:N`), as the user.              |
+| `review_pull_request` |           | #154. `approve` or `request_changes` (needs a     |
+|                    |           | comment), as the user. Never merges; refuses to   |
+|                    |           | approve with auto-merge on, on a draft, or after  |
+|                    |           | commits the user was not shown.                   |
+| `comment_on_issue` |           | #154. One comment, as the user.                   |
+| `foreman_status`   | ✅         | #154. What the watcher saw last: ready pull       |
+|                    |           | requests and open questions. Sends nothing.       |
+|                    |           | Outside text (kind `github`).                     |
 | `show_notification`|           | Posts a macOS notification via `osascript`.       |
 | `read_clipboard`   | ✅         | `pbpaste` → string.                              |
 | `write_clipboard`  |           | `pbcopy` ← string.                                |
@@ -1215,13 +1288,20 @@ SwiftUI MenuBar app with an AppKit shell:
   state / audio frames back; quick-ask has "Include this window's text"
   (#89, only with Accessibility); the privacy ledger labels kind
   `imessage` "iMessage to you".
+  #154: `ForemanSettingsView` (Settings → Features) and `ForemanReviewSection`,
+  which `ApprovalAlert` shows on a `review_pull_request` card in place of text
+  fields (the card's extra `auto_merge` argument greys out Approve; the daemon
+  never passes it to the tool).
 - `Services/WebSocketManager.swift` — publishes `@Published messages`,
   `pendingApproval`, `lastStatus`, and a `DebugStats` struct (frame
   counts by type, thought counts by stage, decode-error ring buffer,
   connect attempts, last raw frame). Single persistent URLSession WS task.
 - `Services/ApprovalPresenter.swift` — subscribes to `pendingApproval`
   **and** `pendingCodeApproval` and renders `ApprovalAlert` /
-  `CodeReviewAlert` inside a floating `NSWindow` that activates the app.
+  `CodeReviewAlert` inside a floating, non-activating panel. No card
+  activates the app (#152): full cards take the keyboard when shown, the
+  user's app stays frontmost, and it has the keyboard back once the card is
+  answered. `.nonactivatingPanel` must be set when the panel is created.
 - `Views/ThoughtStreamView.swift` — scroll-back log inside the popover.
 - `Views/DebugView.swift` — in-app diagnostics tab: connection state,
   frame/stage counters, recent decode errors, last raw frame, and a

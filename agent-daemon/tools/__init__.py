@@ -11,6 +11,10 @@ from .contacts import find_contact
 from .create_event import create_event
 from .email_draft import draft_email
 from .find_files import find_files
+# #154: GitHub for foreman-inator, as the user (three gated, one read-only).
+from .github_issues import (
+    comment_on_issue, foreman_status, open_github_issue, review_pull_request,
+)
 from .list_events import list_events
 # #103: Mail's newest messages from the Envelope Index (read-only).
 from .list_recent_emails import list_recent_emails
@@ -86,6 +90,12 @@ AVAILABLE_TOOLS = [
     find_contact,
     # #128: read-only.
     weekly_report,
+    # #154: off until AGENT_FOREMAN=1. The first three post to GitHub and
+    # always get a card; foreman_status only reads the watcher's last look.
+    open_github_issue,
+    review_pull_request,
+    comment_on_issue,
+    foreman_status,
     generate_custom_tool,
     # #90: drafts a fix for a failing generated tool; NOT read-only (the
     # repair idea card, then the code-review diff card).
@@ -124,6 +134,9 @@ READ_ONLY_TOOL_NAMES: frozenset[str] = frozenset({
     "find_contact",
     # #128: counts from the journal and outcome stores.
     "weekly_report",
+    # #154: the watcher's last snapshot; sends nothing. The other three
+    # GitHub tools must never be here (tests/test_foreman_cards.py).
+    "foreman_status",
 })
 
 __all__ = [
@@ -161,6 +174,10 @@ __all__ = [
     "recall_activity",
     "find_contact",
     "weekly_report",
+    "open_github_issue",
+    "review_pull_request",
+    "comment_on_issue",
+    "foreman_status",
     "AVAILABLE_TOOLS",
     "READ_ONLY_TOOL_NAMES",
 ]

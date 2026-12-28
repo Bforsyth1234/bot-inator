@@ -32,6 +32,8 @@ Hook helpers (called by the runner at each egress site):
 * :func:`record_tool_run` for an MCP tool call or a network-enabled
   sandboxed tool.
 * :func:`record_open_url` for ``open_url``.
+* :func:`record_github` per GitHub request made through ``gh`` (#154;
+  ``ai/github_client.py``).
 * :func:`record_knowledge_send` when Chat put knowledge-index snippets in a
   cloud engine's prompt (#134; ``ai/knowledge_retrieval.py``).
 * :func:`model_download` (context manager) around a model load that may
@@ -111,6 +113,11 @@ KINDS = KINDS | {KIND_WEB_SEARCH}
 # prompt for a cloud engine (one row per send: sources + count, never text).
 KIND_KNOWLEDGE = "knowledge_snippets"
 KINDS = KINDS | {KIND_KNOWLEDGE}
+
+# #154: one GitHub API request made through the user's ``gh`` CLI, read or
+# write (foreman-inator: issues, reviews, comments and the watcher's polls).
+KIND_GITHUB = "github"
+KINDS = KINDS | {KIND_GITHUB}
 
 NOTHING_TODAY = "Nothing left this Mac today"
 LIMIT_NOTE = (
@@ -751,6 +758,27 @@ def record_web_search(
         return False
 
 
+def record_github(
+    *, tool: str, host: str = "api.github.com", bytes_in: int = 0,
+    text: Optional[str] = None, note: Optional[str] = None,
+    log: Optional[EgressLog] = None,
+) -> bool:
+    """One GitHub request sent through the ``gh`` CLI (#154 decision 3).
+
+    ``tool`` names the operation. ``text`` (the API path and the JSON body)
+    gives the size out and is kept only while keep-text is on. ``gh`` holds
+    the login; no token is ever passed here. Never raises.
+    """
+    try:
+        return (log or default_log()).record(
+            KIND_GITHUB, host, None, None, payload_size(text), bytes_in,
+            None, text, tool=tool, note=note,
+        )
+    except Exception:
+        logger.exception("egress record failed")
+        return False
+
+
 def record_knowledge_send(
     *, sources: Any, count: int, host: Optional[str] = None,
     model: Optional[str] = None, bytes_out: int = 0, role: str = "main",
@@ -1033,6 +1061,11 @@ def _write_trusted_rows(
     return written
 
 
+def in_trusted_tool_run() -> bool:
+    """#154: called (in the same thread) by a trusted, in-process generated tool."""
+    return _RUN.get() is not None
+
+
 @contextlib.contextmanager
 def trusted_tool_run(
     tool: str, arguments: Any = None, *, log: Optional[EgressLog] = None,
@@ -1072,7 +1105,7 @@ __all__ = [
     "KIND_OPEN_URL", "KIND_SANDBOXED_TOOL", "KIND_TRUSTED_TOOL", "KIND_WEB_SEARCH", "LIMIT_NOTE",
     "NOTHING_TODAY",
     "PERSONAL_REPLACED", "PERSONAL_SENT", "RETENTION_DAYS", "TEXT_RETENTION_DAYS",
-    "clear", "default_db_path", "default_log", "host_of", "keep_text_enabled",
+    "clear", "default_db_path", "default_log", "host_of", "in_trusted_tool_run", "keep_text_enabled",
     "model_download", "payload_size", "personal_text_flag", "record", "record_image",
     "record_completion", "record_open_url", "record_tool_run",
     "record_web_search", "rows",

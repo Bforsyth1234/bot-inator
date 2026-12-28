@@ -89,3 +89,10 @@ os.environ.setdefault("AGENT_KNOWLEDGE_DB", os.path.join(_wave29_tmp, "knowledge
 os.environ.setdefault(
     "AGENT_KNOWLEDGE_SETTINGS_PATH", os.path.join(_wave29_tmp, "knowledge_index.json")
 )
+# #154: a developer's .env must not turn the GitHub watcher on in tests, and
+# their real ~/.bot-inator/foreman_state.json stays out of them.
+os.environ.setdefault("AGENT_FOREMAN", "0")
+os.environ.setdefault(
+    "AGENT_FOREMAN_STATE_PATH",
+    os.path.join(_tempfile.mkdtemp(prefix="bot-inator-foreman-"), "foreman_state.json"),
+)

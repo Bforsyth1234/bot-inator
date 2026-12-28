@@ -594,6 +594,9 @@ struct SettingsView: View {
             Section("Watch for…") {
                 WatchesView()
             }
+        case .foreman:
+            // #154
+            ForemanSettingsView()
         case .delivery:
             // #87: right-moment delivery.
             Section("Delivery") {

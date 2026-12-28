@@ -46,6 +46,8 @@ OUTSIDE_TEXT_EVENTS: frozenset[str] = frozenset({"imessage_received", "mail_rece
 # text each returns. Every MCP tool marks too (#69 decision 5); callers
 # say so with ``is_mcp=True``. ``read_front_window`` is #89's.
 WEB_RESULT_KIND = "web_result"
+# #154: titles, questions and status lines read from GitHub.
+GITHUB_KIND = "github"
 # #127: the user's own address book. A read of it is recorded (so a card can
 # say where an address came from) but never marks the turn.
 CONTACTS_KIND = "contacts"
@@ -68,6 +70,11 @@ OUTSIDE_TEXT_TOOLS: Mapping[str, str] = {
     # public web results differently from one that read private text.
     "web_search": WEB_RESULT_KIND,
     "fetch_page": WEB_RESULT_KIND,
+    # #154: its own kind, so a web call after it asks first (it can hold text
+    # from a private repository). The foreman watcher's events are NOT in
+    # OUTSIDE_TEXT_EVENTS: no model runs on them, so their cards have nothing
+    # to note (``Orchestrator._handle_foreman_event``).
+    "foreman_status": GITHUB_KIND,
 }
 
 # Read-only tools that WRITE state: in a marked turn they get a card
@@ -102,6 +109,7 @@ KIND_PHRASES: Mapping[str, str] = {
     "web_page": "the web page",
     WEB_RESULT_KIND: "the web page",
     CONTACTS_KIND: "your contacts",
+    GITHUB_KIND: "GitHub",
     "file": "the file",
     "clipboard": "the clipboard",
     "calendar": "the calendar",
@@ -146,6 +154,10 @@ TOOL_TARGET_ARGS: Mapping[str, frozenset[str]] = {
     "create_note": frozenset({"folder"}),
     "create_reminder": frozenset({"list_name"}),
     "create_event": frozenset({"calendar", "location"}),
+    # #154: where the text would be posted (``number`` is a target already).
+    "open_github_issue": frozenset({"repo"}),
+    "review_pull_request": frozenset({"repo"}),
+    "comment_on_issue": frozenset({"repo"}),
     # Not a target, but a verbatim copy of the email's words is exactly
     # what an injected "remember that ..." looks like.
     "remember_preference": frozenset({"preference"}),

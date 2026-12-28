@@ -68,6 +68,9 @@ _NOT_UNDOABLE = {
     "append_note": "Not undoable yet: remove the text in Notes.",
     "write_clipboard": "Not undoable yet.",
     "generate_custom_tool": "Remove the tool in Manage Tools instead.",
+    "open_github_issue": "Not undoable here: close the issue on GitHub.",
+    "review_pull_request": "Not undoable here: dismiss the review on GitHub.",
+    "comment_on_issue": "Not undoable here: delete the comment on GitHub.",
 }
 _GENERIC_NOT_UNDOABLE = "This action can't be undone."
 

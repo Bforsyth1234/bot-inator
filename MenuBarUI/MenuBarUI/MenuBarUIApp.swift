@@ -152,7 +152,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     // MARK: Cmd-Tab / Dock while a window is open
 
     /// ``LSUIElement`` keeps the app out of Cmd-Tab and the Dock. While one
-    /// of its regular windows (the main window, approval cards) is open, switch to ``.regular`` so the user
+    /// of its regular windows (the main window; not the cards, which are
+    /// panels, #152) is open, switch to ``.regular`` so the user
     /// can Cmd-Tab back to it; go back to ``.accessory`` when the last one
     /// closes.
     private func observeWindowsForActivationPolicy() {

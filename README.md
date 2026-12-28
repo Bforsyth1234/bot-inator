@@ -258,6 +258,33 @@ a tool name written literally in the reviewed code and enabled at the
 moment of the call; an MCP tool you did not mark "runs without asking" shows
 its own approval card. The tool never sees the server config or the token.
 
+### Clicking and typing in apps (Skyfall)
+
+bot-inator has no tool of its own that clicks or types. If you install
+[Skyfall](https://github.com/PycKamil/skyfall) (separate app, alpha, macOS
+27+), Tool Manager → MCP servers offers **Connect Skyfall**. Turn on
+Settings › Agents in Skyfall first, then switch on the tools you want; all
+start off. Every step asks you in bot-inator, and Skyfall asks again for each
+new app and each risky step. With a cloud main model, what Skyfall reads stays
+on the Mac unless you allow personal text to leave.
+
+### Coding work on GitHub (foreman-inator)
+
+[foreman-inator](https://github.com/Bforsyth1234/foreman-inator) (separate
+project) turns a GitHub issue labeled `agent` into a pull request. bot-inator
+can open those issues and bring the results to you. It is off until you turn it
+on in Settings → Features → foreman-inator and list your repositories; it uses
+your own [GitHub CLI](https://cli.github.com) login (`gh auth login`), and every
+call is in the privacy ledger.
+
+- Ask in Chat ("open an issue in me/app to fix the footer"), or approve a noticed
+  idea. You see a card before anything is posted, and the label is added as you.
+- When a pull request is ready, a card offers Approve or Request changes with
+  your comment. bot-inator never merges; if auto-merge is on, approve on GitHub.
+- When foreman-inator has a question about an issue, a card takes your answer.
+- With the iPhone remote on, answer a pull request card with `yes a`,
+  `changes a please add a test`, or `no a` (`a` is the card's letter).
+
 ## Configuration
 
 Everything else is set in `agent-daemon/.env`. See

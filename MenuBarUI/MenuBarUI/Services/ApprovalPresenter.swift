@@ -10,7 +10,10 @@ import SwiftUI
 /// it) shows as a small panel in the top-right corner that does NOT activate
 /// the app or take keyboard focus: the user clicks it, then Return approves
 /// and Escape denies. Same timeout, same Deny; "Edit…" swaps it for the full
-/// window. Every other card keeps the full, activating window.
+/// window. Every other card is a full window that takes the keyboard.
+///
+/// #152: no card activates the app. Activating it to show a card left
+/// bot-inator in front of the user's app after the card was answered.
 @MainActor
 final class ApprovalPresenter {
     private var cancellables = Set<AnyCancellable>()
@@ -112,7 +115,7 @@ final class ApprovalPresenter {
 
         let hosting = NSHostingController(rootView: content.appTextSize())
         hosting.sizingOptions = [.preferredContentSize]
-        let panel = LightApprovalPanel(
+        let panel = CardPanel(
             contentRect: NSRect(x: 0, y: 0, width: 380, height: 180),
             styleMask: [.titled, .closable, .fullSizeContentView, .nonactivatingPanel],
             backing: .buffered, defer: true
@@ -180,6 +183,29 @@ final class ApprovalPresenter {
         panel.setFrameTopLeftPoint(NSPoint(x: frame.maxX - size.width - 16, y: frame.maxY - 12))
     }
 
+    /// #152: a full card's window. A non-activating panel takes the keyboard
+    /// while the user's app stays frontmost, so closing it gives the keyboard
+    /// back to that app.
+    private static func makeCardPanel(_ hosting: NSViewController, title: String,
+                                      styleMask: NSWindow.StyleMask) -> NSPanel {
+        // .nonactivatingPanel goes in at creation: added later, the window
+        // server may still activate the app on a click.
+        let panel = CardPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 320),
+            styleMask: styleMask.union(.nonactivatingPanel),
+            backing: .buffered, defer: true
+        )
+        panel.contentViewController = hosting
+        panel.title = title
+        panel.level = .floating
+        panel.hidesOnDeactivate = false  // the app is usually not active
+        panel.isReleasedWhenClosed = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.layoutIfNeeded()  // the card's real size, before centering
+        panel.center()
+        return panel
+    }
+
     /// Close the current card window without treating it as the user's Deny.
     private func dropWindow() {
         window?.delegate = nil
@@ -210,12 +236,7 @@ final class ApprovalPresenter {
         // Update Constraints pass" abort when its frame changes (crash
         // 2026-11-19, NSWindow _postWindowNeedsUpdateConstraints).
         hosting.sizingOptions = [.preferredContentSize]
-        let window = NSWindow(contentViewController: hosting)
-        window.title = "Approval Required"
-        window.styleMask = [.titled, .closable]
-        window.level = .floating
-        window.isReleasedWhenClosed = false
-        window.center()
+        let window = Self.makeCardPanel(hosting, title: "Approval Required", styleMask: [.titled, .closable])
         // #15: the red X (or Cmd-W) is a Deny. AppKit only asks the
         // delegate on a user close, never on our programmatic close() after
         // Approve/Deny, and the presentedId check makes it fire once.
@@ -226,7 +247,7 @@ final class ApprovalPresenter {
         self.windowDelegate = delegate
         self.window = window
 
-        NSApp.activate()
+        // No NSApp.activate (#152): the panel gets the keyboard on its own.
         window.makeKeyAndOrderFront(nil)
         startCountdown(in: window, stopOnKey: false)
     }
@@ -248,12 +269,8 @@ final class ApprovalPresenter {
 
         let hosting = NSHostingController(rootView: content.appTextSize())
         hosting.sizingOptions = [.preferredContentSize]  // see presentFull
-        let window = NSWindow(contentViewController: hosting)
-        window.title = "Review Generated Tool"
-        window.styleMask = [.titled, .closable, .resizable]
-        window.level = .floating
-        window.isReleasedWhenClosed = false
-        window.center()
+        let window = Self.makeCardPanel(hosting, title: "Review Generated Tool",
+                                        styleMask: [.titled, .closable, .resizable])
         let delegate = WindowCloseHandler { [weak self] in
             self?.userClosedCodeReview(requestId: payload.requestId)
         }
@@ -261,7 +278,7 @@ final class ApprovalPresenter {
         self.codeWindowDelegate = delegate
         self.codeWindow = window
 
-        NSApp.activate()
+        // No NSApp.activate (#152): the panel gets the keyboard on its own.
         window.makeKeyAndOrderFront(nil)
     }
 
@@ -333,9 +350,9 @@ private final class WindowCloseHandler: NSObject, NSWindowDelegate {
     }
 }
 
-/// The light approval card's panel (#83): takes keystrokes once clicked,
-/// without activating the app. Escape is a Deny via the card's cancel button.
-private final class LightApprovalPanel: NSPanel {
+/// The panel behind every card (#83, #152): takes keystrokes without
+/// activating the app. Escape is a Deny via the card's cancel button.
+private final class CardPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 }

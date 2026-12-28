@@ -71,7 +71,9 @@ struct ApprovalAlert: View {
                         bundleCard(actions)
                     } else {
                         reasoningSection
-                        if let spec {
+                        if isReview {
+                            reviewSection
+                        } else if let spec {
                             card(spec)
                         } else {
                             argsSection
@@ -101,6 +103,29 @@ struct ApprovalAlert: View {
             chat.requestId = payload.requestId
             populate()
         }
+    }
+
+    // MARK: - Pull request review (#154)
+
+    /// The spec below maps its arguments; the choice and the comment are
+    /// drawn by `ForemanReviewSection` instead of text fields.
+    private var isReview: Bool { payload.toolName == "review_pull_request" && spec != nil }
+
+    private var reviewKwargs: [String: JSONValue] {
+        ApprovalEditSpec.mergedKwargs(payload.toolArgs, params: spec?.params ?? [])
+    }
+
+    /// `auto_merge` is on the card only; the daemon never passes it on.
+    private var reviewAutoMerge: Bool { reviewKwargs["auto_merge"] == .bool(true) }
+
+    private var reviewSection: some View {
+        ForemanReviewSection(
+            repo: reviewKwargs["repo"]?.displayText ?? "",
+            number: Int(reviewKwargs["number"]?.displayText ?? "") ?? 0,
+            autoMerge: reviewAutoMerge,
+            decision: binding("decision"),
+            comment: binding("comment")
+        )
     }
 
     /// #130: the daemon offers a chat on this card (tool ideas).
@@ -433,6 +458,11 @@ struct ApprovalAlert: View {
         if chatOn && chat.blocksApproval { return false }  // #130: a reply may change the card
         if let actions = bundleActions {
             return BundleCard.isComplete(actions, ticks: ticks, values: actionValues)
+        }
+        if isReview {
+            return ForemanReviewSection.canSubmit(
+                decision: values["decision"] ?? "", comment: values["comment"] ?? "",
+                autoMerge: reviewAutoMerge)
         }
         return spec?.isComplete(values) ?? true
     }
@@ -937,6 +967,45 @@ struct ApprovalEditSpec {
                 readOnly: { kw in
                     [.init(label: "App", value: kw["name"]?.displayText ?? "")]
                 }
+            ),
+            // #154: GitHub, as the user.
+            ApprovalEditSpec(
+                toolName: "open_github_issue",
+                params: ["repo", "title", "body", "agent", "tier"],
+                fields: [
+                    .init(key: "title", label: "Title", required: true),
+                    .init(key: "body", label: "Body", multiline: true),
+                ],
+                approveLabel: "Approve & Open Issue",
+                readOnly: { kw in
+                    let agent = kw["agent"] != .bool(false)
+                    let tier = nonEmpty(kw["tier"]?.displayText).flatMap { $0 == "0" ? nil : $0 }
+                    let labels = agent ? "agent" + (tier.map { ", tier:\($0)" } ?? "") : "None"
+                    return [
+                        .init(label: "Repository", value: kw["repo"]?.displayText ?? ""),
+                        .init(label: "Labels (added from your GitHub account)", value: labels),
+                    ]
+                }
+            ),
+            ApprovalEditSpec(
+                toolName: "comment_on_issue",
+                params: ["repo", "number", "comment"],
+                fields: [.init(key: "comment", label: "Comment", multiline: true, required: true)],
+                approveLabel: "Approve & Post",
+                readOnly: { kw in
+                    [.init(label: "Issue", value: "\(kw["repo"]?.displayText ?? "") "
+                        + "#\(kw["number"]?.displayText ?? "")")]
+                }
+            ),
+            // Drawn by `ForemanReviewSection`; `fields` only carries the values.
+            ApprovalEditSpec(
+                toolName: "review_pull_request",
+                params: ["repo", "number", "decision", "comment"],
+                fields: [
+                    .init(key: "decision", label: "Decision", required: true),
+                    .init(key: "comment", label: "Comment", multiline: true),
+                ],
+                approveLabel: "Send Review"
             ),
         ]
         return Dictionary(uniqueKeysWithValues: specs.map { ($0.toolName, $0) })

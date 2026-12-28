@@ -88,6 +88,10 @@ DENIED_TOOLS: dict[str, str] = {
     "open_url": "uses the network",
     "append_note": "changes an existing note",
     "write_clipboard": "replaces the clipboard",
+    # #154: public, as the user, and starts paid work.
+    "open_github_issue": "posts to GitHub",
+    "review_pull_request": "posts to GitHub",
+    "comment_on_issue": "posts to GitHub",
 }
 # ... and by what the name says it does.
 _DENIED_WORDS = re.compile(

@@ -57,6 +57,8 @@ from . import always_allow as always_allow_mod
 from . import card_batch
 from . import card_chat as card_chat_mod  # #130
 from . import chat_turns  # #143
+from . import foreman_cards  # #154
+from . import skyfall  # #155
 from . import knowledge_retrieval  # #134 part 2
 from . import delivery as delivery_mod
 from .delivery import BYPASS_KEY as DELIVERY_BYPASS_KEY
@@ -1115,7 +1117,13 @@ class Orchestrator:
         unsandboxed.discard(name)
         mcp_names = self.__dict__.setdefault("_unsandboxed_mcp_names", {})
         mcp_names.pop(name, None)
-        if not tool_sandbox.sandbox_enabled() or tool_trust.store_for(self).check(name, path):
+        in_process = (not tool_sandbox.sandbox_enabled()
+                      or tool_trust.store_for(self).check(name, path))
+        if in_process and self._names_github_tools(path):
+            # #154: posting to GitHub needs its own card, trusted tool or not.
+            logger.warning("Generated tool %s names a GitHub tool; loading it sandboxed", name)
+            in_process = False
+        if in_process:
             tool_obj = self._import_tool_module(name, path, exclude)
             if tool_obj is not None:
                 unsandboxed.add(name)
@@ -1132,6 +1140,15 @@ class Orchestrator:
                     mcp_names[name] = frozenset()
             return tool_obj
         return tool_sandbox.load_sandboxed_tool(name, path, exclude)
+
+    @staticmethod
+    def _names_github_tools(path: Path) -> bool:
+        from tools import github_issues
+
+        try:
+            return github_issues.mentioned_in(path.read_text("utf-8"))
+        except (OSError, ValueError):
+            return True  # can't tell: the sandbox is the safe side
 
     def _refuse_unsandboxed(self, target: Path) -> bool:
         """With the sandbox on but unusable, load no generated tool (#22).
@@ -1354,6 +1371,12 @@ class Orchestrator:
         privacy.note_personal_event(event)
         await self._emit_thought(event_id, "event_received", self._describe_event(event))
 
+        if event.event_type in foreman_cards.KIND_OF:
+            # #154: before the observers below: they put events in a model's
+            # prompt, and these hold text other people wrote on GitHub.
+            await self._handle_foreman_event(event, event_id)
+            return
+
         if self.pattern_recognizer is not None:
             try:
                 self.pattern_recognizer.observe(event)
@@ -1542,9 +1565,9 @@ class Orchestrator:
         turn = self._turns().get(str(event_id or ""))
         return turn is not None and turn.stop_requested()
 
-    def _withdraw_cards(self, event_id: str) -> int:
+    def _withdraw_cards(self, event_id: str, note: str = chat_turns.WITHDRAWN_NOTE) -> int:
         """#143: resolve every open card of turn ``event_id`` as withdrawn
-        (NOT approved). Approval cards get :class:`chat_turns.CardWithdrawn`
+        (NOT approved; ``note`` says why). Approval cards get :class:`chat_turns.CardWithdrawn`
         (``_request_approval`` records and closes them); code cards are
         answered not-approved here and closed with ``approval_resolved``."""
         turn = self._turns().get(event_id)
@@ -1554,7 +1577,7 @@ class Orchestrator:
                 continue
             fut = self._pending.get(request_id)
             if fut is not None and not fut.done():
-                fut.set_exception(chat_turns.CardWithdrawn(request_id))
+                fut.set_exception(chat_turns.CardWithdrawn(request_id, note))
                 count += 1
                 continue
             code_fut = self._pending_code.pop(request_id, None)
@@ -1767,7 +1790,7 @@ class Orchestrator:
             shield.mark_retrieved(found.snippets)  # #134: outside text
         self._turn_kind = "chat"
         found.record_send()  # #134: ledger row when they go to a cloud engine
-        result = await self._run_agent(event_id, prompt, max_steps=6)
+        result = await self._run_agent(event_id, prompt, max_steps=self._chat_max_steps())
         reply = str(result) if result is not None else ""
 
         # If the turn generated a tool, the current agent's
@@ -2263,7 +2286,10 @@ class Orchestrator:
                 # the call before its card; it never runs a call without one.
                 refusal = Orchestrator._learned_refusal(orchestrator, tool_name)
             done_key = ""
-            if not bypass and refusal is None:
+            # #155: the same Skyfall call may be needed again once the screen
+            # has changed; ai.repeat_guard still skips an immediate repeat.
+            on_screen = getattr(tool, "screen_tool", False) is True
+            if not bypass and refusal is None and not on_screen:
                 done_key = tool_name + json.dumps(
                     {"a": call_args, "k": call_kwargs}, sort_keys=True, default=str,
                 )
@@ -2356,7 +2382,8 @@ class Orchestrator:
                 if callable(note_fn):
                     # #102: a built-in's one line for its card (app, file).
                     try:
-                        reasoning += ". " + str(note_fn(*call_args, **call_kwargs))
+                        note = str(note_fn(*call_args, **call_kwargs))
+                        reasoning += ". " + note if note else ""
                     except Exception:
                         logger.debug("card_note for %s failed", tool_name, exc_info=True)
                 if mcp_server:
@@ -2674,6 +2701,104 @@ class Orchestrator:
         ran = ", ".join(r["tool"] for r in results) or "nothing (every one was unticked)"
         await self._emit_thought(event_id, "complete", f"Approved; ran {ran}.")
 
+    # ---- #154: foreman-inator cards --------------------------------------
+
+    def _foreman(self) -> dict[str, dict[Any, Any]]:
+        """``open``: item key -> event id of its open card; ``cleared``: item
+        key -> when it stopped waiting; ``answers``: event id -> how its card
+        ended. In ``__dict__`` like ``_turns``."""
+        return self.__dict__.setdefault(
+            "_foreman_state", {"open": {}, "cleared": {}, "answers": {}})
+
+    def withdraw_foreman_card(
+        self, kind: str, repo: str, number: int, at: Optional[datetime] = None,
+    ) -> int:
+        """The pull request or issue stopped waiting for the user (merged,
+        closed, answered, a newer commit, foreman-inator off): its open card is
+        withdrawn like a stopped turn's (#143: NOT approved, the phone code
+        dies), a held one is dropped, and an event older than ``at`` that is
+        still queued shows no card. Call on the event loop. Returns how many
+        cards were withdrawn or dropped."""
+        key = foreman_cards.key_of(kind, repo, number)
+        state = self._foreman()
+        state["cleared"][key] = at or datetime.now(timezone.utc)
+        count = 0
+        event_id = state["open"].get(key)
+        if event_id is not None:
+            count += self._withdraw_cards(
+                event_id, "withdrawn: it is no longer waiting for you on GitHub")
+        delivery = getattr(self, "delivery", None)
+        if delivery is not None:
+            count += delivery.drop_foreman(foreman_cards.EVENT_OF[kind], repo, number)
+        return count
+
+    async def _handle_foreman_event(self, event: ContextEvent, event_id: str) -> None:
+        """#154: one approval card for a pull request that is ready or a
+        question on an issue; the approved call runs with the user's edits.
+
+        No model runs, so the card has no origin notes (#81): nothing read the
+        GitHub text and chose an argument from it. ``repo`` is from the user's
+        own list and ``number`` from GitHub's API. A model that calls these
+        tools in a turn goes through ``_wrap_tool_for_approval`` as ever."""
+        from ai import github_client
+        from events import foreman_watcher, remote_channel as remote_mod
+        from tools import github_issues
+
+        meta = event.metadata or {}
+        self._turn_kind = "foreman"  # not an ambient offer: not in the daily cap
+        self._current_event_id = event_id
+        self._last_offer_id = None
+        key = foreman_cards.key_of(
+            foreman_cards.KIND_OF[event.event_type], meta["repo"], meta["number"])
+        state = self._foreman()
+        cleared = state["cleared"].get(key)
+        try:
+            github_client.check_allowed(meta["repo"])
+            gone = cleared is not None and event.timestamp < cleared
+        except github_client.GitHubError:
+            gone = True  # switched off or unlisted since
+        if gone:
+            await self._emit_thought(event_id, "complete", "No longer waiting; no card shown.")
+            return
+        card = foreman_cards.build(event, login=github_client.get_client().cached_login())
+        state["open"][key] = event_id
+        state["answers"][event_id] = ("", None)
+        try:
+            approved, edited = await self._request_approval(event_id=event_id, **card)
+        finally:
+            state["open"].pop(key, None)
+            outcome, note = state["answers"].pop(event_id)
+        watcher = foreman_watcher.get_watcher()
+        if not approved:
+            if outcome == "declined" and watcher is not None:
+                await asyncio.to_thread(watcher.mark_answered, event)
+            await self._emit_thought(event_id, "complete", "Not approved; nothing was sent to GitHub.")
+            return
+        tool_name, kwargs = card["tool_name"], foreman_cards.call_kwargs(card, edited)
+        problem = foreman_cards.outdated(event)
+        if problem:
+            result: Any = {"status": "error", "error": problem}
+        else:
+            fn = prepared_offers._callable(getattr(github_issues, tool_name))
+            result = await asyncio.to_thread(lambda: fn(**kwargs))
+            await asyncio.to_thread(
+                self._journal_action, tool_name, {"args": [], "kwargs": kwargs}, result, event_id)
+        await self._emit_thought(event_id, "tool_result", f"{tool_name}: {result}")
+        if result.get("status") == "ok":
+            if watcher is not None:
+                await asyncio.to_thread(watcher.mark_answered, event)
+            await self._emit_thought(
+                event_id, "complete", f"Approved; ran {tool_name}. {result.get('url') or ''}".strip())
+            return
+        # The user said yes and it did not happen: say so where they said it.
+        failed = f"Nothing was posted for #{meta['number']} in {meta['repo']}: {result.get('error')}"
+        await self._emit_thought(event_id, "complete", failed)
+        self.publish_notice({"id": f"foreman_failed:{event_id}", "level": "warning",
+                             "title": "Not sent to GitHub", "body": failed})
+        remote = getattr(self, "remote_channel", None)
+        if remote is not None and note == remote_mod.PHONE_NOTE:
+            await asyncio.to_thread(remote.send_note, failed)
+
     def _record_dynamic_run(self, tool_name: str) -> None:
         """#79: a generated tool ran. The post-install auto-rerun is not a
         sign the user wants the tool, so it is not counted."""
@@ -2706,6 +2831,12 @@ class Orchestrator:
             error = f"installed but failed to load; moved to quarantine/: {reason}"
         return {"status": "error", "tool_name": name, "error": error}
 
+    def _chat_max_steps(self) -> int:
+        """#155: a task in another app takes several looks and clicks."""
+        on_screen = any(getattr(t, "screen_tool", False) is True
+                        for t in getattr(self, "tools", None) or ())
+        return skyfall.CHAT_MAX_STEPS if on_screen else 6
+
     def relay_mcp_call(
         self, tool_name: str, name: str, arguments: dict[str, Any],
         *, allowed: frozenset[str],
@@ -2725,6 +2856,8 @@ class Orchestrator:
         server = mcp.server_of(name)
 
         def ask(mcp_name: str, args: dict[str, Any]) -> Optional[dict[str, Any]]:
+            note_fn = getattr(mcp, "card_note", None)  # #155
+            note = str(note_fn(mcp_name, args)) if callable(note_fn) else ""
             coro = self._request_approval(
                 event_id=getattr(self, "_current_event_id", "evt_unknown"),
                 tool_name=mcp_name,
@@ -2732,6 +2865,7 @@ class Orchestrator:
                 reasoning=(
                     f"The generated tool {tool_name!r} wants to call {mcp_name} "
                     f"(a tool from the MCP server {server!r})"
+                    + (f". {note}" if note else "")
                 ),
             )
             remote = getattr(self, "remote_channel", None)
@@ -2945,7 +3079,8 @@ class Orchestrator:
                 origin_notes=origin_notes,
             )
             await self._send_approval_resolved(
-                request_id, chat_turns.WITHDRAWN, chat_turns.WITHDRAWN_NOTE,
+                request_id, chat_turns.WITHDRAWN,
+                getattr(exc, "note", chat_turns.WITHDRAWN_NOTE),
             )
             if isinstance(exc, asyncio.CancelledError):
                 raise
@@ -3047,6 +3182,10 @@ class Orchestrator:
     ) -> None:
         """#85: tell every client the card is answered (or timed out), so a
         card answered from the phone or another window closes on the Mac."""
+        answers = self._foreman()["answers"]  # #154: approve, deny or timeout?
+        owner = self._card_owners().get(request_id)
+        if owner in answers:
+            answers[owner] = (outcome, note)
         try:
             frame = ApprovalResolved(
                 seq=self._next_seq(), timestamp=_now_iso(),
@@ -3150,6 +3289,8 @@ class Orchestrator:
         corpus = getattr(self, "training_corpus", None)
         if corpus is None or tool_name in ("train_personal_model", "use_personal_model"):
             return  # #119: the training card itself is never a training example
+        if getattr(self, "_turn_kind", "") == "foreman":
+            return  # #154: no model wrote this card, so there is nothing to learn
         try:
             from ai import training_corpus as tc  # noqa: WPS433
 
@@ -3469,6 +3610,14 @@ class Orchestrator:
         intro = _PATTERN_SOURCE_INTROS.get(
             meta.get("source", "repetition"), _PATTERN_SOURCE_INTROS["repetition"]
         )
+        # #154: a noticed idea may be work for the user's own code instead.
+        from ai import github_client
+
+        repos = github_client.foreman_repos() if github_client.foreman_enabled() else []
+        issue_line = (
+            f" If the idea is really a change to the code in {', '.join(repos)}, call "
+            "`open_github_issue` for that repository instead; it asks the user first."
+        ) if repos else ""
         return (
             f"You are an on-device macOS assistant. {intro}\n\n"
             f"Proposed tool name: {tool_name}\n"
@@ -3480,6 +3629,7 @@ class Orchestrator:
             "drafted source before it is installed; do not attempt to "
             "invoke the new tool in this turn. If the pattern does not "
             "warrant a new tool, reply with the plain text 'no action'."
+            + issue_line
         )
 
     @staticmethod
@@ -3636,6 +3786,10 @@ class Orchestrator:
             from events import weekly_report
 
             return weekly_report.describe(event)
+        if event.event_type in foreman_cards.KIND_OF:
+            from events import foreman_watcher
+
+            return foreman_watcher.describe(event)
         if event.event_type == "scheduled_ask":
             from ai import watches as watches_mod
 
