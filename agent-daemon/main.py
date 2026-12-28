@@ -83,6 +83,7 @@ from events import weekly_report as weekly_report_mod
 from events.weekly_report import WeeklyReportScheduler
 from events.event_bus import ContextEvent, EventBus
 from events.file_watcher import FileWatcher
+from events.foreman_watcher import ForemanWatcher  # #154
 from events.imessage_watcher import IMessageWatcher
 from events.mac_listeners import MacAppListener
 from events.mail_watcher import MailWatcher
@@ -298,6 +299,8 @@ async def lifespan(app: FastAPI):
             ("screen_watcher", ScreenWatcher),
             ("daily_brief", DailyBriefScheduler),
             ("weekly_report", WeeklyReportScheduler),
+            # #154: sends nothing until foreman-inator is on in Settings.
+            ("foreman_watcher", ForemanWatcher),
         ):
             try:
                 listener = factory(bus)
@@ -638,6 +641,18 @@ async def lifespan(app: FastAPI):
     remote.attach_orchestrator(orchestrator, asyncio.get_running_loop())
     orchestrator.remote_channel = remote
     app.state.remote_channel = remote
+    # #154: a pull request or question that is done with takes its card along.
+    # The watcher calls this on its own thread, just before any newer event.
+    loop = asyncio.get_running_loop()
+
+    def _foreman_cleared(kind: str, repo: str, number: int) -> None:
+        loop.call_soon_threadsafe(
+            orchestrator.withdraw_foreman_card, kind, repo, number, datetime.now(timezone.utc))
+
+    for listener in listeners:
+        if isinstance(listener, ForemanWatcher):
+            listener.on_cleared = _foreman_cleared
+            listener.reannounce_unanswered()
     if _listeners_enabled():
         try:
             remote.start()
@@ -832,6 +847,7 @@ from routes import activity as activity_routes  # noqa: E402
 from routes import daily_brief as daily_brief_routes  # noqa: E402
 from routes import weekly_report as weekly_report_routes  # noqa: E402
 from routes import web_search as web_search_routes  # noqa: E402
+from routes import foreman as foreman_routes  # noqa: E402
 from routes import ideas as ideas_routes  # noqa: E402
 from routes import mcp as mcp_routes  # noqa: E402
 from routes import meeting_prep as meeting_prep_routes  # noqa: E402
@@ -844,6 +860,7 @@ from routes.tool_detail import router as tool_detail_router  # noqa: E402
 app.include_router(daily_brief_routes.router)
 app.include_router(weekly_report_routes.router)
 app.include_router(web_search_routes.router)
+app.include_router(foreman_routes.router)  # #154
 app.include_router(ideas_routes.router)
 app.include_router(permissions_routes.router)
 app.include_router(tool_detail_router)

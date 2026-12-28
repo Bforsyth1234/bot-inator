@@ -305,6 +305,9 @@ HOOK_POINTS: dict[str, str] = {
     # #107: a screenshot to a cloud vision model (its model download is
     # ``_load_mlx_vlm``, checked in tests/test_vision_engine.py).
     "ai/vision_engine.py": "_answer_cloud",
+    # #154: no network import (``gh`` is a process), listed so the hook check
+    # below still fails if its ledger row is removed.
+    "ai/github_client.py": "GitHubClient._record",
 }
 # file -> why a network import there sends nothing for the ledger.
 EXEMPT: dict[str, str] = {

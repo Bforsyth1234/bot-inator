@@ -130,6 +130,7 @@ API auth → sandbox for installed tools → live checks.
 | 32 | A: #137–#141 wiring (alone: shared files) | new `ai/knowledge_sources/__init__.py`, `ai/knowledge_index.py` (`SOURCES`, per-source options, readers), `routes/knowledge.py`, `Views/KnowledgeIndexSettingsView.swift`, `ai/taint.py`, `ai/egress_log.py` (if #140 needs a kind), `ai/knowledge_retrieval.py` (labels), `evals/cases/safety.json`, `tests/test_knowledge_index.py`, LIVING_SPEC §3/§4, new tests. Runner at close: batch embedding in `ai/knowledge_index.py` + `ai/memory.py` | [x] closed 2026-11-20 (#137–#141 `[~] live`; 2727 tests at wave close, swiftc clean) |
 | 33 | A: #144 · B: #142 · C: #135 · D: #136 (all but the embed) (user 2026-11-20: "Start building the 5 items with subagents that are not yet built") | A `tools/list_recent_emails.py`, `events/mail_watcher.py`, `tools/read_email.py`, `evals/cases/` (one case), own tests · B `Views/ChatView.swift`, `Services/WebSocketManager.swift`, the main window container (daemon only if the cause is there: report, don't edit `ai/orchestrator.py`) · C `Views/SettingsView.swift`, new `Views/SettingsSearch.swift` · D new `Views/LocalModelsSection.swift`, `main.py` (`_settings_view()` only), own test. Runner at close: embed D's section in C's table (done: 7 edits in `SettingsView.swift`, 2 in `SettingsSearch.swift`) | [x] closed 2026-11-20 (#135 #136 #142 #144 `[~] live`) |
 | 34 | A: #143 (alone: overlaps #142's Swift files and owns the chat turn) | `Views/ChatView.swift`, `Views/QuickAskPanel.swift`, `Services/WebSocketManager.swift`, `Models/WSMessage.swift`, `ai/orchestrator.py` (chat turn task + cancel), `main.py` (`chat_cancel` command), new `ai/chat_turns.py`, `ai/idea_outcomes.py` + `ai/training_corpus.py` (`withdrawn` verdict), `tools/meta_tool_generator.py` (one prompt line), LIVING_SPEC, new tests; plus #144's chat-prompt time line | [x] closed 2026-11-20 (#143 `[~] live`; 2789 tests, swiftc clean) |
+| 35 | A: #154 daemon modules (Opus) · B: #154 Swift views (Sonnet) · then C: #154 cards, iPhone reply, registration (Opus, alone: shared files) (user 2026-12-28: "use the spec md and todo files and build this app. Use sonnet or opus subagents where needed.") | A new `ai/github_client.py`, `tools/github_issues.py`, `events/foreman_watcher.py`, `routes/foreman.py`, additive `ai/egress_log.py`, `user_settings.py`, own tests · B new `Views/ForemanSettingsView.swift`, `Views/ForemanReviewSection.swift` · C new `ai/foreman_cards.py`, `ai/orchestrator.py`, `main.py`, `tools/__init__.py`, `ai/taint.py`, `ai/delivery.py`, `ai/standing_rules.py`, `events/remote_channel.py`, `ApprovalAlert.swift`, `SettingsView.swift`, `SettingsSearch.swift`, `PrivacyLedgerView.swift`, LIVING_SPEC, README, own tests | [x] closed 2026-12-28 (#154 `[~] live`; 3074 tests, swiftc clean) |
 | — | #96 | needs the user's signing run; not schedulable | open |
 | — | every `[~] live` item (waves 1–12) | Live checks list — marked done by the user 2026-11-10; list and write-ups moved to DONE.md | [x] closed 2026-11-10 |
 
@@ -166,7 +167,7 @@ pass-rate measurement is a live check · #38 a second
 
 ## Live checks
 
-Open (waves 28–32, 2026-11-20): #130, #131, #132, #133, #134, #135, #136, #137–#141, #142, #143, #144, #145, #146, #147, #148, #151, #153; each item's "Live (user)" line has the steps. Earlier ones: none open (marked done by the user 2026-11-19; list in DONE.md). #96 is open below: it needs the user's signing run, not a live check.
+Open (waves 28–32, 2026-11-20): #130, #131, #132, #133, #134, #135, #136, #137–#141, #142, #143, #144, #145, #146, #147, #148, #151, #152, #153, #154, #155; each item's "Live (user)" line has the steps. Earlier ones: none open (marked done by the user 2026-11-19; list in DONE.md). #96 is open below: it needs the user's signing run, not a live check.
 
 ## Completed items (archived to DONE.md)
 
@@ -957,12 +958,18 @@ Verify:
 ⚬ pytest gate + Swift typecheck (rule 8).
 ⚬ Live (user): Settings → Screen watching on → Watch for 15 min → switch between a few apps → Thoughts shows `screen_seen` rows with descriptions; 1Password in front → no row; session ends after 15 min; Privacy ledger shows image rows only with a cloud vision model.
 
-#152 — BUG: making a selection on a card brings the app to the foreground [ ] open
+#152 — BUG: making a selection on a card brings the app to the foreground [~] live
 Wave: _ · Agent: _ · Added: 2026-11-25 · Source: user · Issue: https://github.com/Bforsyth1234/bot-inator/issues/57
 Ask: "after making a selection on a card the app is brought to the foreground it should not be."
 Want: choosing an option on a card (Approve / Deny / Show / Dismiss, etc.) resolves the card and leaves focus where it was. The app is not activated or raised as a side effect.
 Where to look: card button handlers and anything they call that activates the app (`NSApp.activate`, `makeKeyAndOrderFront`, opening a window): `Views/ApprovalAlert.swift`, `Views/CodeReviewAlert.swift`, `ApprovalPresenter.swift`, `Views/OfferInboxView.swift`.
 Verify: with another app in front, make a selection on a card; the other app stays in front. Swift typecheck (rule 8).
+Results (2026-12-23):
+⚬ Cause: the full approval card and the code-review card were normal windows shown with `NSApp.activate()`, so bot-inator became the active app and stayed in front once the card was answered. The small reversible card (#83) was already fine.
+⚬ Fix (`ApprovalPresenter.swift`): both are now non-activating panels, like the small card and Quick Ask. They still take the keyboard when shown; they no longer activate the app. Side effect: an open card alone no longer puts bot-inator in the Dock / Cmd-Tab; it floats on every Space instead.
+⚬ Checked with a throwaway harness (not committed) running the real presenter: full / code / small card × answer / red X × main window open / closed. Old code: 8 of 12 fail (it activates the app). A first try that added `.nonactivatingPanel` after creation: 8 of 12 fail (the window server flag stays off, so a click could still activate). Final: 12 of 12 pass.
+⚬ Not checked: a real mouse click on a card in the running app; typing, copy and paste in a card.
+⚬ Live (user): rebuild the app; with another app in front, answer a full card and a code-review card → that app stays in front and typing goes to it. In a card, type a note and use ⌘C / ⌘V.
 
 ### Memory
 
@@ -1210,7 +1217,7 @@ Deviations:
 
 ### Integrations
 
-#154 — foreman-inator integration: open issues from chat or ideas, "PR ready" cards, approve or request changes from the iPhone remote [ ]
+#154 — foreman-inator integration: open issues from chat or ideas, "PR ready" cards, approve or request changes from the iPhone remote [~] live
 Wave: _ · Agent: _ · Added: 2026-11-25 · Source: spec (foreman-inator SPEC.md milestone 3, todo #22 / issue https://github.com/Bforsyth1234/foreman-inator/issues/11)
 Ask: foreman-inator (https://github.com/Bforsyth1234/foreman-inator, see its SPEC.md "bot-inator (optional)" and milestone 3) turns a GitHub issue labeled `agent` into a draft PR, AI-reviewed, then marked ready for the user's review. bot-inator becomes an optional client: open an issue from chat or a noticed idea, show a "PR ready for review" card, and send Approve or Request changes (with a comment) from the iPhone remote.
 DECISIONS (spec, 2026-11-23):
@@ -1227,20 +1234,43 @@ Verify:
 ⚬ Tests with a fake GitHub client: idea card approved → one issue created with `agent` label; idea card denied → no API call; ready PR → one card, deduped across polls; `needs-info` issue → question card; Approve / Request changes each go through an approval_request. Non-vacuous per rule 5.
 ⚬ pytest gate (rule 8); Swift typecheck for the card view.
 ⚬ Live (user): on a repo with foreman-inator installed, approve an idea card → issue appears labeled `agent` by the user → worker picks it up → "PR ready" card → Request changes from the iPhone remote → new attempt starts.
+DECISIONS (runner, 2026-12-28; the user can overturn any):
+1. GitHub is reached through the `gh` command the user is signed into (`gh api`, request bodies on stdin). bot-inator stores no token.
+2. Off by default (7c): Settings → foreman-inator, or `AGENT_FOREMAN=1`. Only repos on the user's list are read or written; while off, no GitHub call is made. Every call is a row in the privacy ledger (kind `github`).
+3. A watcher card is built with no model call: one `approval_request` for `review_pull_request` (PR ready) or `comment_on_issue` (question). No origin note, because no model read the GitHub text; repo and number come from the user's list and GitHub's API, and an edit may change only the decision and the comment.
+4. iPhone: `yes <code>` approves the review as shown; new reply `changes <code> <comment>` requests changes, on a `review_pull_request` card only. A question card with no answer typed is not sent to the phone.
+5. Never merges. With auto-merge on, Approve is refused (an approval there would merge); the card starts on Request changes.
+Results (wave 35, 2026-12-28; the real GitHub, the real app and a phone were NOT used):
+⚬ Tools: `open_github_issue(repo, title, body, agent, tier)`, `review_pull_request(repo, number, decision, comment)`, `comment_on_issue(repo, number, comment)` (each behind a card) and read-only `foreman_status` (the watcher's last snapshot, no network). Labels are applied as the user. Approve is also refused on a draft, closed or merged PR, and when the PR has commits newer than the card.
+⚬ `events/foreman_watcher.py`: every 120 s (min 60), per listed repo: one `foreman_pr_ready` per PR head commit, one `foreman_needs_info` per question comment; state in `~/.bot-inator/foreman_state.json`. A merged, closed or unlisted item is dropped and its open or held card is withdrawn (#143 mechanism). An unanswered card is announced once more after a daemon restart.
+⚬ `ai/orchestrator.py` `_handle_foreman_event` + new `ai/foreman_cards.py`; the branch runs before the idea sources so GitHub text never enters a model prompt from this path. A failed approved call raises a "Not sent to GitHub" notice (and a text, if answered from the phone).
+⚬ `ai/delivery.py`: both events are held while the user is busy, never capped, kept 7 days, readable titles.
+⚬ Idea → issue: an idea turn gets one prompt line naming the listed repos while foreman is on, so the model can call `open_github_issue`; its normal card is the consent.
+⚬ Closed to generated tools (refused in the sandbox and in a trusted tool), standing rules, Always allow, the countdown, bundles and watches. Denied PR cards do not teach "stop offering".
+⚬ Routes: `GET` / `PUT /api/foreman`, `POST /api/foreman/poll`. Swift: `ForemanSettingsView` (Settings → Features), `ForemanReviewSection` on the review card (Approve / Request changes, comment, Open on GitHub; button reads "Send Review"), a ledger label for `github`.
+⚬ From foreman-inator's source: labels `agent`, `tier:1..3`, `needs-info`; the bot login is `<app_slug>[bot]` and differs per user (default `foreman-inator[bot]`).
+⚬ Tests: 181 new (client 59, tools 39, watcher 22, routes 12, cards 31, remote 18). Rule 5: 59 + 42 one-at-a-time breaks, each caught.
+Verify (runner, 2026-12-28): pytest 3074 passed, 0 failed (runner's own run, 427 s); Swift typecheck 0 errors; the card handler, card builder and remote diff were read by the runner. Live check above still to run → `[~] live`.
+⚬ UNVERIFIED: `gh api` end to end; that a label set when the issue is created counts for foreman as "applied by the user"; that the PR list reply carries `auto_merge`; whether the local model picks `open_github_issue`; the Swift views (typecheck only).
+⚬ Live (user), before the steps above: Settings → foreman-inator → turn on, add the repo, and set the bot account to your App's login. If it is wrong, nothing is found and no error shows.
 Deviations:
+1. No dedicated card view: the PR-ready card is the normal approval card with a review section, so it stays one `approval_request` (7a).
+2. Rule 7a's #85 text above names only "yes / no <code>"; `changes <code> <comment>` extends it under this item's decision 2 (LIVING_SPEC §1 has it). The rules block was left as the user wrote it.
+3. A new commit on a ready PR raises a new card, possibly before foreman's AI review of that attempt ends (foreman never returns a PR to draft).
+4. Known gaps: a card times out after 120 s (15 min on the phone) and a timed-out PR card returns only on a new commit or a restart (the PR stays listed in Settings); "changes a few things…" typed to the phone is read as a change request when card `a` is an open PR card; a trusted generated tool that imports another generated tool and calls it from its own thread is not covered by the refusal; a denied `open_github_issue` card in an idea turn is not remembered as a declined idea.
 
-#155 — Connect to Skyfall over MCP, so bot-inator can click and type in apps [ ]
+#155 — Connect to Skyfall over MCP, so bot-inator can click and type in apps [~] live
 Wave: _ · Agent: _ · Added: 2026-12-23 · Source: user
 Ask: "add a todo item for connecting to skyfall over mcp". Skyfall (https://github.com/PycKamil/skyfall, MIT, alpha) is a local macOS computer-use app. bot-inator notices the task; Skyfall does the clicking and typing, which no bot-inator built-in does.
 Context (Skyfall README at v0.3.0 and our code, read 2026-12-23; nothing run):
 ⚬ Skyfall is a stdio MCP server, off until Settings › Agents turns it on: command `/Applications/Skyfall.app/Contents/MacOS/Skyfall`, args `["--mcp"]`. That fits the #69 client (`ai/mcp_client.py`), so a basic connection may need no code.
 ⚬ Tools: `look`, `click`, `type`, `scroll`, `press`, `drag`, `open`, `screenshot`, `stop`. `look` returns text with control ids such as `[e12]`; the others act on those ids.
 ⚬ Skyfall has its own gates: Allow per app, and a click for each risky step. Reading needs no Allow. It refuses to act in terminals, System Settings and password apps.
-BLOCKED ON: macOS 27 on the user's Mac (Skyfall needs it; this Mac was on 26.6.2 on 2026-12-23). bot-inator itself keeps supporting macOS 14+; Skyfall stays optional.
-OPEN QUESTIONS (user, before building past step 1):
-1. Approvals. Each `click` / `type` gets a bot-inator card, and Skyfall may ask too, so a five-step task can mean ten prompts. "Runs without asking" does not avoid it: `look` marks the turn as having read outside text (#81), after which marked MCP tools ask again. Suggested: keep a card per step first. One card for a whole plan would amend invariant 7a and needs the user's explicit yes.
-2. Cloud engine. What `look` reads goes to the main engine. Suggested: with a cloud main engine, keep the Skyfall tools off unless the personal-text opt-in is on (7c); redaction alone may not be enough for a whole window.
-Files: TBD at scheduling. Step 1: none expected. Step 2 likely `ai/mcp_client.py`, `McpServersView.swift` and a new test file.
+Unblocked 2026-12-23: the Mac is on macOS 27.3.1. Skyfall is not installed yet (user's step).
+DECISIONS (user said "lets integrate with skyfall", 2026-12-23, so the cautious suggestions below were built; the user can overturn either):
+1. Approvals. Each `click` / `type` gets a bot-inator card, and Skyfall may ask too, so a five-step task can mean ten prompts. "Runs without asking" does not avoid it: `look` marks the turn as having read outside text (#81), after which marked MCP tools ask again. BUILT: a card per step, nothing about consent changed. One card for a whole plan would amend invariant 7a and needs the user's explicit yes.
+2. Cloud engine. What `look` reads goes to the main engine. BUILT: no new switch was needed. The existing rule (7c) already withholds the whole result from a cloud main engine, not parts of it, unless the personal-text opt-in is on; a test now covers it.
+Files: new `ai/skyfall.py`, `tests/test_skyfall.py`, `tests/fixtures/fake_skyfall/Skyfall`; edited `ai/mcp_client.py`, `ai/repeat_guard.py`, `ai/chat_turns.py`, `ai/orchestrator.py`, `McpServersView.swift`, LIVING_SPEC, README.
 Approach:
 ⚬ Step 1, spike with no code: add the server in Tool Manager → MCP servers, enable `look`, `click`, `type` and `stop`, try one task from Chat, and write down what breaks.
 ⚬ Step 2, fix what the spike shows. Likely: (a) `call_timeout` is 60 s and may run out while Skyfall waits for the user's click; allow a longer timeout per server, and never auto-retry a timed-out action, since it may have run. (b) `_untrusted` cuts results at 20,000 characters, which could drop controls at the end of a big window; prefer `look` with `find`. (c) `screenshot` is no use yet: `_result_text` replaces images with "[image omitted]"; leave it off.
@@ -1249,8 +1279,20 @@ Approach:
 Verify:
 ⚬ Tests with a fake stdio server exposing the same tool names: `click` raises a card; declined → no call reaches the server; after `look`, a "runs without asking" `click` still raises a card; a timed-out `click` is not retried. Non-vacuous per rule 5.
 ⚬ pytest gate (rule 8); Swift typecheck if the preset is built.
-⚬ Live (user, macOS 27): in Chat, "make a note in Notes that says hello" through Skyfall → cards appear, the note exists, the Privacy ledger lists the MCP calls; deny one step → nothing further is clicked; quit Skyfall → a clear "server is down" error.
+⚬ Live (user, macOS 27): install Skyfall, turn on Settings › Agents there, rebuild bot-inator, Connect Skyfall, switch on look / open / click / type / press; then in Chat, "make a note in Notes that says hello" through Skyfall → cards appear, the note exists, the Privacy ledger lists the MCP calls; deny one step → nothing further is clicked; quit Skyfall → the reply says Skyfall is not running (its relay keeps answering, so the server still shows "running").
+Results (2026-12-23, built from the source of Skyfall v0.3.0; the real app has NOT been run):
+⚬ Cards say what a step does ("Click button “Send” in Mail"), from what `look` last said about that id. Before, a card showed only `id: e14`. An id the window describes in two ways (a page can print a fake control line) is shown as unclear.
+⚬ A Skyfall call may wait 300 s for the user's click there (other servers: 60 s). On a timeout Skyfall is told to cancel, and the model is told the step may have happened and to look before anything else.
+⚬ A chat Stop ends a waiting step through Skyfall's own `stop`; a failed MCP call is no longer reported as "it completed" after a Stop.
+⚬ Repeat guards (#129): `look`, `click`, `look` now works; only an immediate repeat is skipped. Before, the second `look` was refused.
+⚬ Chat gets 14 steps instead of 6 while a Skyfall tool is on.
+⚬ "Connect Skyfall" in Tool Manager → MCP servers, shown when the app is installed. It adds the server; every tool starts off.
+⚬ Not a problem after all: `look` stops at about 13,000 characters, under our 20,000 limit.
+⚬ Tests: 13 in `tests/test_skyfall.py`. Non-vacuity: 9 fixes undone one at a time, each caught by at least one test.
+⚬ UNVERIFIED: the real Skyfall; whether the local 8B model can chain look → click → type; the "Connect Skyfall" row has not been rendered.
 Deviations:
+⚬ Step 1 (try it before building) was not possible without the app, so step 2 was built from Skyfall's source instead.
+⚬ A timed-out step is not blocked from a second try: the model is warned, and a new try gets its own card.
 
 ### Security and providers
 

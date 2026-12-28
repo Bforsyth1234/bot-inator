@@ -30,6 +30,13 @@ USER ANSWERS (2026-11-10) and DECISIONS (todo #85), binding:
 6. The text sent is the card's summary and arguments; at most
    :data:`MAX_PER_HOUR` messages an hour, all sends counted.
 7. Any other text is a chat turn answered in the thread.
+8. PULL REQUEST REVIEWS (#154). On a ``review_pull_request`` card, and on no
+   other, ``changes a <comment>`` approves the card with the decision
+   "request changes" and that comment. ``yes a`` approves the card as shown,
+   which never merges; a card that asks for changes without a comment
+   (auto-merge is on) can't be answered with a bare ``yes``. A
+   ``comment_on_issue`` card with no text yet is not mirrored. "changes ..."
+   without an open card's letter is ordinary chat.
 
 Egress (7c): the channel is OFF by default (``AGENT_REMOTE``). Every message
 it sends is recorded in the privacy ledger (#82) with kind
@@ -122,6 +129,13 @@ MAX_BODY_CHARS = 1500
 ECHO_TTL_S = 600.0
 
 _REPLY_RE = re.compile(r"^\s*(yes|no|y|n)\b\s*([A-Za-z0-9]*)\s*[.!]*\s*$", re.IGNORECASE)
+# #154: "changes a fix the tests". Only acted on when "a" is an open card.
+_CHANGES_RE = re.compile(
+    r"^\s*changes\s+([A-Za-z]{1,2})(?![\w'’])\s*[:,\-–—]?\s*(.*)$", re.IGNORECASE | re.DOTALL)
+REVIEW_TOOL = "review_pull_request"
+COMMENT_TOOL = "comment_on_issue"
+_REVIEW_PARAMS = ("repo", "number", "decision", "comment")
+PHONE_NOTE = "answered from your phone"
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _PHONE_RE = re.compile(r"^\+?[\d\s().\-]{7,}$")
 
@@ -380,6 +394,7 @@ class _Pending:
     code: str
     tool_name: str
     expires_at: float
+    review: Optional[dict[str, Any]] = None  # #154: a review card's arguments
 
 
 @dataclass
@@ -403,7 +418,8 @@ class RemoteChannel:
 
     ``sender(handle, body) -> bool`` sends one iMessage (tests inject a
     fake; the default runs AppleScript). ``submit(request_id, approved) ->
-    bool`` resolves the orchestrator's waiting future (see
+    bool`` (a third argument, the edited args, only for #154's ``changes``)
+    resolves the orchestrator's waiting future (see
     :meth:`attach_orchestrator`). ``idle_seconds()`` and ``paused()`` are
     injectable for tests.
     """
@@ -416,7 +432,7 @@ class RemoteChannel:
         *,
         sender: Optional[Callable[[str, str], bool]] = None,
         file_sender: Optional[Callable[[str, str], bool]] = None,
-        submit: Optional[Callable[[str, bool], bool]] = None,
+        submit: Optional[Callable[..., bool]] = None,
         idle_seconds: Callable[[], float] = _seconds_since_any_input,
         paused: Callable[[], bool] = lambda: False,
         clock: Callable[[], float] = time.time,
@@ -473,10 +489,12 @@ class RemoteChannel:
         on ``loop`` (the same future the Mac card waits on)."""
         from schemas.ws_messages import ApprovalResponsePayload
 
-        def submit(request_id: str, approved: bool) -> bool:
+        def submit(
+            request_id: str, approved: bool, edited_args: Optional[dict[str, Any]] = None,
+        ) -> bool:
             payload = ApprovalResponsePayload(
                 request_id=request_id, approved=approved,
-                user_note="answered from your phone",
+                user_note=PHONE_NOTE, edited_args=edited_args,
             )
 
             async def _do() -> bool:
@@ -531,12 +549,18 @@ class RemoteChannel:
         if not self.eligible(tool_name, origin_notes=origin_notes, actions=actions,
                              from_phone=from_phone):
             return None
+        kwargs = tool_args.get("kwargs") or {}
+        if tool_name == COMMENT_TOOL and not str(kwargs.get("comment") or "").strip():
+            return None  # #154: the answer is typed on the Mac; a "yes" would post nothing
+        review = None
+        if tool_name == REVIEW_TOOL:
+            review = {**dict(zip(_REVIEW_PARAMS, tool_args.get("args") or ())), **kwargs}
         with self._lock:
             self._expire_locked()
             code = self._new_code_locked()
             # Reserved before sending so a fast reply finds it.
             self._pending[code] = _Pending(request_id, code, tool_name,
-                                           self._clock() + self.timeout_s)
+                                           self._clock() + self.timeout_s, review)
             self._by_request[request_id] = code
         body = card_text(tool_name, tool_args, reasoning=reasoning, summary=summary,
                          code=code, minutes=int(self.timeout_s // 60))
@@ -605,6 +629,10 @@ class RemoteChannel:
         for path in captures:  # #110: after the text, to the own handle
             self._send_file(path)
         return ok
+
+    def send_note(self, text: str) -> bool:
+        """#154: one line about a card that was answered from the phone."""
+        return self._send(text)
 
     # ---- sending -------------------------------------------------------------
 
@@ -839,6 +867,9 @@ class RemoteChannel:
         if match:
             self._handle_reply(match.group(1).lower() in ("yes", "y"), match.group(2).lower())
             return
+        match = _CHANGES_RE.match(text)
+        if match and self._handle_changes(match.group(1).lower(), match.group(2).strip()):
+            return
         self._start_turn(row, text)
 
     def _handle_reply(self, approved: bool, code: str) -> None:
@@ -847,19 +878,50 @@ class RemoteChannel:
             return
         with self._lock:
             self._expire_locked()
-            pending = self._pending.pop(code, None)
-            if pending is not None:
-                self._by_request.pop(pending.request_id, None)
-                self._rest_locked(code)
+            pending = self._pending.get(code)
+            blocked = approved and pending is not None and _needs_comment(pending.review)
+            if pending is not None and not blocked:
+                self._take_locked(pending)
         if pending is None:
             self._send(f"No open card has the letter {code}.")
             return
+        if blocked:  # #154: the card stays open
+            self._send(f'This pull request can\'t be approved from here. Reply "changes {code} '
+                       '<your comment>" to request changes, or look at it on your Mac.')
+            return
+        self._answer(pending, approved, "Approved" if approved else "Declined")
+
+    def _take_locked(self, pending: _Pending) -> None:
+        self._pending.pop(pending.code, None)
+        self._by_request.pop(pending.request_id, None)
+        self._rest_locked(pending.code)
+
+    def _answer(self, pending: _Pending, approved: bool, done: str, *edited: Any) -> None:
         submit = self._submit
-        ok = bool(submit(pending.request_id, approved)) if submit is not None else False
-        if ok:
-            self._send(f"{'Approved' if approved else 'Declined'} ({code}).")
+        ok = bool(submit(pending.request_id, approved, *edited)) if submit is not None else False
+        self._send(f"{done} ({pending.code})." if ok
+                   else f"That card ({pending.code}) was already answered.")
+
+    def _handle_changes(self, code: str, comment: str) -> bool:
+        """#154: ``changes <code> <comment>``. False when no open card has the
+        letter: the message is then ordinary chat. Only a pull request review
+        with a comment is resolved; anything else is explained and stays open."""
+        with self._lock:
+            self._expire_locked()
+            pending = self._pending.get(code)
+            if pending is None:
+                return False
+            review = pending.review
+            if review is not None and comment:
+                self._take_locked(pending)
+        if review is None:
+            self._send(f'"changes" only works for a pull request. Reply "yes {code}" or "no {code}".')
+        elif not comment:
+            self._send(f'Say what to change: "changes {code} <your comment>".')
         else:
-            self._send(f"That card ({code}) was already answered.")
+            kwargs = {**review, "decision": "request_changes", "comment": comment}
+            self._answer(pending, True, "Changes requested", {"args": [], "kwargs": kwargs})
+        return True
 
     def _start_turn(self, row: _Row, text: str) -> None:
         if self._bus is None:
@@ -876,6 +938,12 @@ class RemoteChannel:
             logger.exception("remote channel: failed to push user_message")
             with self._lock:
                 self._open_turns.discard(event_id)
+
+
+def _needs_comment(review: Optional[Mapping[str, Any]]) -> bool:
+    """#154: a review card that asks for changes and has no comment yet."""
+    return (review is not None and review.get("decision") != "approve"
+            and not str(review.get("comment") or "").strip())
 
 
 def _delete_later(path: Path, delay: float = DELETE_AFTER_S) -> None:
@@ -935,7 +1003,18 @@ def card_text(
     for key, value in (kwargs or {}).items():
         if not _is_empty_arg(value):
             lines.append(f"  {key}: {_short(value)}")
-    lines.append(f'Reply "yes {code}" or "no {code}" within {minutes} min.')
+    if tool_name == REVIEW_TOOL:  # #154
+        review = {**dict(zip(_REVIEW_PARAMS, args or ())), **(kwargs or {})}
+        changes = f'"changes {code} <your comment>" to request changes, or "no {code}"'
+        if _needs_comment(review):
+            lines.append(f"Reply {changes}.")
+        elif review.get("decision") == "approve":
+            lines.append(f'Reply "yes {code}" to approve the pull request, {changes}.')
+        else:
+            lines.append(f'Reply "yes {code}" to send these changes, {changes}.')
+        lines.append(f"Within {minutes} min. Approving never merges.")
+    else:
+        lines.append(f'Reply "yes {code}" or "no {code}" within {minutes} min.')
     return "\n".join(lines)
 
 

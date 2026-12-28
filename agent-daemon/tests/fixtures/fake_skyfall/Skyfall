@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""A stand-in for ``Skyfall --mcp`` (#155), written from Skyfall v0.3.0's
+``AgentRelay.swift``: the same protocol version, tools and answers, one JSON
+message per line, each call on its own thread. Touches no screen.
+
+``click`` on e99 waits, as Skyfall does for the user's click, until ``stop`` or
+a cancellation. Every call and cancellation is appended to ``$FAKE_LOG``.
+"""
+import json
+import os
+import sys
+import threading
+
+LOCK = threading.Lock()
+WAITING = {}  # request id -> [event, reason]
+LISTING = "\n".join([
+    "App: Mail", "Window: New Message", "Menus: [e1] File, [e2] Edit",
+    "Content (controls start with a dash):",
+    "- [e12] text field “To”: “”", "- [e14] button “Send”",
+    "- [e20] button “Delete account”", "- [e20] button “Cancel”",
+])
+S = {"type": "string"}
+TOOLS = {
+    "look": ({"app": S, "find": S}, []), "click": ({"id": S}, ["id"]),
+    "type": ({"id": S, "text": S, "submit": {"type": "boolean"}}, ["id", "text"]),
+    "press": ({"keys": S}, ["keys"]),
+    "scroll": ({"id": S, "direction": S, "amount": {"type": "integer"}}, ["direction"]),
+    "drag": ({"id": S, "lines": {"type": "array"}}, ["id", "lines"]),
+    "open": ({"app": S, "url": S}, []), "screenshot": ({"app": S}, []), "stop": ({}, []),
+}
+
+
+def log(line):
+    with LOCK, open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as f:
+        f.write(line + "\n")
+
+
+def send(message):
+    with LOCK:
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+        sys.stdout.flush()
+
+
+def call(rid, name, args):
+    log(f"call {name} {json.dumps(args, sort_keys=True)}")
+    text, error = f"Done: {name}.", False
+    if name == "look":
+        text = LISTING
+    elif name == "stop":
+        for entry in list(WAITING.values()):
+            entry[1] = "stop"
+            entry[0].set()
+        text = "Stopped."
+    elif args.get("id") == "e99":
+        entry = WAITING[rid] = [threading.Event(), ""]
+        entry[0].wait(30)
+        WAITING.pop(rid, None)
+        if entry[1] == "cancel":
+            return  # a cancelled request gets no answer
+        text, error = "Not finished: stopped.", True
+    send({"id": rid, "result": {"content": [{"type": "text", "text": text}], "isError": error}})
+
+
+for line in sys.stdin:
+    if not line.strip():
+        continue
+    m = json.loads(line)
+    method, rid, params = m.get("method"), m.get("id"), m.get("params") or {}
+    if rid is None:
+        if method == "notifications/cancelled" and params.get("requestId") in WAITING:
+            log("cancelled")
+            entry = WAITING[params["requestId"]]
+            entry[1] = "cancel"
+            entry[0].set()
+    elif method == "initialize":
+        send({"id": rid, "result": {
+            "protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+            "serverInfo": {"name": "skyfall", "title": "Skyfall", "version": "0.3.0"}}})
+    elif method == "ping":
+        send({"id": rid, "result": {}})
+    elif method == "tools/list":
+        send({"id": rid, "result": {"tools": [{
+            "name": n, "description": n, "annotations": {"readOnlyHint": n in ("look", "screenshot")},
+            "inputSchema": {"type": "object", "properties": p, "required": r, "additionalProperties": False},
+        } for n, (p, r) in TOOLS.items()]}})
+    elif method == "tools/call":
+        threading.Thread(target=call, args=(rid, params["name"], params.get("arguments") or {}), daemon=True).start()
+    else:
+        send({"id": rid, "error": {"code": -32601, "message": f"Method not found: {method}"}})

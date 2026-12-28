@@ -42,7 +42,11 @@ DENIALS_TO_STOP = 3
 SHORTER_EDITS = 2
 DRAFT_FIELDS = ("body", "message")
 STOP_EXCLUDED_TOOLS = frozenset({"generate_custom_tool"})
-STOP_EXCLUDED_TRIGGERS = frozenset({"user_message", "chat"})
+# #154: a denied foreman-inator card says "not this pull request", never "stop
+# telling me"; the switch for that is in Settings.
+STOP_EXCLUDED_TRIGGERS = frozenset({
+    "user_message", "chat", "foreman_pr_ready", "foreman_needs_info",
+})
 RULE_STOP = "stop_offer"
 RULE_SHORT = "short_drafts"
 RULE_NOTE = "note"

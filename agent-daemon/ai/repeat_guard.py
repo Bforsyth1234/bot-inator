@@ -8,6 +8,10 @@ tool and arguments match one already made in this run, and tells the model
 to answer from the result it already has. ``final_answer`` is never
 skipped. The approval gate is untouched: a skipped call never reaches it,
 and every call that does run still goes through it (invariant 7a).
+
+Skyfall's tools (#155, ``screen_tool``) work on a screen that changes, so only
+an immediate repeat is skipped: ``look``, ``click``, ``look`` is how they are
+used.
 """
 from __future__ import annotations
 
@@ -17,6 +21,12 @@ from typing import Any
 REPEAT_NOTE = (
     "You already called {tool} with these arguments in this turn; its result "
     "is above. Do not call it again. Give your final answer now."
+)
+
+
+SCREEN_REPEAT_NOTE = (
+    "You just called {tool} with these arguments; its result is above. Look at "
+    "the window to see what changed before you do it again."
 )
 
 
@@ -38,11 +48,13 @@ def _make_class() -> type:
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             super().__init__(*args, **kwargs)
             self._calls_made: set[str] = set()
+            self._last_call = ""
             self.repeats_skipped = 0
 
         def run(self, *args: Any, **kwargs: Any) -> Any:
             if kwargs.get("reset", True):
                 self._calls_made = set()
+                self._last_call = ""
                 self.repeats_skipped = 0
             return super().run(*args, **kwargs)
 
@@ -50,12 +62,15 @@ def _make_class() -> type:
             if tool_name == "final_answer":
                 return super().execute_tool_call(tool_name, arguments)
             key = call_key(tool_name, arguments)
-            if key in self._calls_made:
+            on_screen = getattr(self.tools.get(tool_name), "screen_tool", False)
+            if key == self._last_call if on_screen else key in self._calls_made:
                 self.repeats_skipped += 1
-                return REPEAT_NOTE.format(tool=tool_name)
+                note = SCREEN_REPEAT_NOTE if on_screen else REPEAT_NOTE
+                return note.format(tool=tool_name)
             result = super().execute_tool_call(tool_name, arguments)
             # Recorded only once the call ran: a failed call may be retried.
             self._calls_made.add(key)
+            self._last_call = key
             return result
 
     return NoRepeatToolCallingAgent

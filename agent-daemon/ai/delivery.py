@@ -7,7 +7,8 @@ see and the 120 s approval timer never runs while the user can't answer.
 
 What is held (decision 1): only agent-initiated work, the event types in
 :data:`AGENT_INITIATED` (``pattern_detected`` ideas and the ambient agent
-turns ``mail_received`` / ``imessage_received`` / ``file``). A chat or
+turns ``mail_received`` / ``imessage_received`` / ``file``), and
+:data:`FOREMAN_EVENTS` (#154). A chat or
 quick-ask turn (``user_message``) and anything carrying
 :data:`BYPASS_KEY` (an offer the user opened from the Inbox) always runs.
 Notices never reach this gate.
@@ -70,11 +71,14 @@ Clock = Callable[[], float]
 
 DATA_DIR = Path.home() / ".bot-inator"
 
+# #154 (events.foreman_watcher): held while the user is busy or paused, never
+# capped (the user asked for these cards; they are not suggestions).
+FOREMAN_EVENTS: frozenset[str] = frozenset({"foreman_pr_ready", "foreman_needs_info"})
 AGENT_INITIATED: frozenset[str] = frozenset({
     "pattern_detected", "mail_received", "imessage_received", "file",
     # #125: a saved question's answer waits for a good moment like an offer.
     "scheduled_ask",
-})
+}) | FOREMAN_EVENTS
 NEVER_HELD: frozenset[str] = frozenset({"user_message", "notice"})
 BYPASS_KEY = "delivery_bypass"
 HELD_SINCE_KEY = "held_since"
@@ -136,6 +140,9 @@ EVENT_SHELF_LIFE: dict[str, float] = {
     "mail_received": _DAY,
     "imessage_received": 2 * _HOUR,
     "file": 2 * _HOUR,
+    # #154: worth showing until GitHub says otherwise (:meth:`Delivery.drop_foreman`).
+    "foreman_pr_ready": 7 * _DAY,
+    "foreman_needs_info": 7 * _DAY,
 }
 DEFAULT_SHELF_LIFE = 4 * _HOUR
 _START_KEYS = ("event_start", "meeting_start", "start", "starts_at")
@@ -540,6 +547,14 @@ def _title(event_type: str, meta: Mapping[str, Any]) -> str:
         text = " ".join(str(meta.get(key) or "").split())
         if text:
             return text[:160]
+    if event_type in FOREMAN_EVENTS:
+        from events import foreman_watcher
+        from events.event_bus import ContextEvent
+
+        head, body = foreman_watcher.notification_text(
+            ContextEvent(event_type=event_type, metadata=dict(meta)))
+        first = body.partition("\n")[0]
+        return (f"{head}: {first}" if first else head)[:160]
     if event_type == "file":
         text = _file_title(meta)
         if text:
@@ -975,6 +990,21 @@ class Delivery:
                     self._changed()
                     return True
         return False
+
+    def drop_foreman(self, event_type: str, repo: str, number: int) -> int:
+        """#154: drop held cards for a pull request or issue that is no
+        longer waiting (merged, closed, answered, or a newer commit)."""
+        def gone(entry: HeldOffer) -> bool:
+            return (entry.event_type == event_type and entry.meta.get("number") == number
+                    and str(entry.meta.get("repo") or "").lower() == repo.lower())
+
+        with self._lock:
+            kept = [h for h in self.held if not gone(h)]
+            n = len(self.held) - len(kept)
+            if n:
+                self.held = kept
+                self._changed()
+        return n
 
     def clear_held(self) -> int:
         """Drop every held offer; returns how many."""

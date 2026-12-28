@@ -56,6 +56,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
+from ai import chat_turns, skyfall
+
 logger = logging.getLogger(__name__)
 
 CONFIG_ENV = "AGENT_MCP_CONFIG_PATH"
@@ -64,6 +66,7 @@ DEFAULT_MAX_LOADED = 15
 SEP = "__"
 MAX_TOOL_NAME = 64  # OpenAI-style function names (Groq) cap at 64 chars.
 RESULT_MAX_CHARS = 20_000
+TOOL_ERROR = "Error from the tool: "
 _SERVER_NAME_RE = re.compile(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$")
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _TYPE_MAP = {
@@ -232,6 +235,8 @@ def _make_tool(manager: "McpManager", server: str, mcp_tool: Any) -> Any:
             self.output_type = "string"
             self.mcp_server = server
             self.mcp_tool_name = mcp_tool.name
+            # #155: acts on (or reads) a screen that changes between calls.
+            self.screen_tool = manager.is_skyfall(server)
             super().__init__()
             self.validate_arguments()
             self.is_initialized = True
@@ -240,6 +245,9 @@ def _make_tool(manager: "McpManager", server: str, mcp_tool: Any) -> Any:
             if args and len(args) == 1 and isinstance(args[0], dict) and not kwargs:
                 kwargs = dict(args[0])
             return manager.call_tool(name, kwargs)
+
+        def card_note(self, *args: Any, **kwargs: Any) -> str:
+            return manager.card_note(name, {**dict(zip(inputs, args)), **kwargs})
 
     return McpTool()
 
@@ -275,6 +283,7 @@ class McpManager:
         max_loaded: int = DEFAULT_MAX_LOADED,
         start_timeout: float = 30.0,
         call_timeout: float = 60.0,
+        skyfall_timeout: float = skyfall.CALL_TIMEOUT,
         health_interval: float = 5.0,
         log_dir: Optional[Path] = None,
     ) -> None:
@@ -285,6 +294,8 @@ class McpManager:
         self.max_loaded = max_loaded
         self.start_timeout = start_timeout
         self.call_timeout = call_timeout
+        self.skyfall_timeout = skyfall_timeout
+        self._screen_ids: dict[str, skyfall.ScreenIds] = {}
         self.health_interval = health_interval
         self.log_dir = Path(log_dir) if log_dir else self.config.path.parent / "mcp_logs"
         self._lock = threading.RLock()
@@ -566,6 +577,27 @@ class McpManager:
     def _row(self, name: str) -> dict[str, Any]:
         return next(r for r in self.list_servers() if r["name"] == name)
 
+    # ---- Skyfall (#155) --------------------------------------------------
+
+    def is_skyfall(self, server: str) -> bool:
+        with self._lock:
+            spec = self._specs.get(server) or {}
+            return skyfall.is_skyfall(spec.get("command"), spec.get("args"))
+
+    def card_note(self, name: str, arguments: dict[str, Any]) -> str:
+        """The approval card's plain line for a Skyfall call, else ``""``."""
+        entry = self._entry(name)
+        if entry is None or not self.is_skyfall(entry[0]):
+            return ""
+        return skyfall.card_note(entry[1], arguments, self._ids(entry[0]))
+
+    def _ids(self, server: str) -> skyfall.ScreenIds:
+        with self._lock:
+            return self._screen_ids.setdefault(server, skyfall.ScreenIds())
+
+    def _timeout_for(self, server: str) -> float:
+        return self.skyfall_timeout if self.is_skyfall(server) else self.call_timeout
+
     # ---- calls -----------------------------------------------------------
 
     def call_tool(self, name: str, arguments: dict[str, Any]) -> str:
@@ -580,12 +612,38 @@ class McpManager:
 
         egress_log.record_tool_run(egress_log.KIND_MCP_TOOL, name, args)
         fut = asyncio.run_coroutine_threadsafe(self._call(server, tool, args), self._loop)
+        is_skyfall = self.is_skyfall(server)
         try:
-            text = fut.result(timeout=self.call_timeout + 5)
+            text = self._wait(fut, server, stoppable=is_skyfall and tool != skyfall.STOP_TOOL)
         except Exception as exc:
             fut.cancel()
             text = f"Error: MCP tool {name} failed: {type(exc).__name__}"
+            if is_skyfall and tool in skyfall.ACTING_TOOLS:
+                text += "." + skyfall.TIMED_OUT_NOTE
+        if is_skyfall and tool == "look" and not text.startswith("Error"):
+            self._ids(server).note_look(text)
         return _untrusted(server, text)
+
+    def _wait(self, fut: Any, server: str, *, stoppable: bool) -> str:
+        """The call's result. A chat Stop (#143) ends a Skyfall call through
+        Skyfall's own ``stop``, whose answer says what was done; any other
+        call finishes as before."""
+        deadline = time.monotonic() + self._timeout_for(server) + 5
+        if not stoppable:
+            return fut.result(timeout=deadline - time.monotonic())
+        stopping = False
+        while True:
+            left = deadline - time.monotonic()
+            try:
+                return fut.result(timeout=max(0.0, min(0.25, left)))
+            except TimeoutError:
+                if fut.done() or left <= 0:
+                    raise
+            if not stopping and chat_turns.stop_requested():
+                stopping = True
+                deadline = min(deadline, time.monotonic() + skyfall.STOP_GRACE)
+                asyncio.run_coroutine_threadsafe(
+                    self._call(server, skyfall.STOP_TOOL, {}), self._loop)
 
     def relay_call(
         self,
@@ -634,14 +692,19 @@ class McpManager:
         if session is None:
             return "Error: the server is not running."
         try:
-            result = await session.call_tool(tool, args, read_timeout_seconds=self.call_timeout)
+            # On a timeout the library also tells the server to cancel.
+            result = await session.call_tool(
+                tool, args, read_timeout_seconds=self._timeout_for(server))
         except Exception as exc:
             if _is_connection_lost(exc) and srv is not None:
                 srv.lost = True
                 if srv.stop_event is not None:
                     srv.stop_event.set()
                 return "Error: the MCP server stopped while running the tool."
-            return f"Error: {_scrub(str(exc), self._specs.get(server, {}).get('env', {}))[:500]}"
+            error = f"Error: {_scrub(str(exc), self._specs.get(server, {}).get('env', {}))[:500]}"
+            if self.is_skyfall(server) and tool in skyfall.ACTING_TOOLS:
+                error += "." + skyfall.TIMED_OUT_NOTE
+            return error
         return _result_text(result)
 
     # ---- server tasks (manager loop) ---------------------------------------
@@ -654,6 +717,7 @@ class McpManager:
                 return
             srv.status, srv.error, srv.stopping, srv.lost = STARTING, None, False, False
             srv.started_at = time.monotonic()
+            self._screen_ids.pop(name, None)  # ids belong to one session
         srv.future = asyncio.run_coroutine_threadsafe(self._serve(srv), self._loop)
 
     def _stop_server(self, name: str, timeout: float = 10.0) -> None:
@@ -830,7 +894,7 @@ def _result_text(result: Any) -> str:
         parts.append(json.dumps(structured, default=str))
     text = "\n".join(parts)
     if getattr(result, "is_error", False):
-        text = "Error from the tool: " + text
+        text = TOOL_ERROR + text
     return text
 
 
@@ -840,7 +904,9 @@ def _untrusted(server: str, text: str) -> str:
     try:
         from ai import privacy
 
-        text = privacy.redact_text(text, "main")
+        kept = privacy.redact_text(text, "main")
+        # The model may still know that the call failed, not what it said.
+        text = TOOL_ERROR + kept if kept != text and text.startswith(TOOL_ERROR) else kept
     except Exception:  # pragma: no cover - defensive
         logger.exception("privacy redaction failed; withholding MCP result")
         text = "[withheld]"

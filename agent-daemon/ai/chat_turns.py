@@ -53,7 +53,12 @@ class TurnStopped(RuntimeError):
 
 class CardWithdrawn(Exception):
     """Set on an approval card's future when its turn is stopped: the card
-    is resolved as NOT approved (withdrawn), never as approved."""
+    is resolved as NOT approved (withdrawn), never as approved. ``note`` is
+    what the card's ``approval_resolved`` frame says (#154)."""
+
+    def __init__(self, request_id: str = "", note: str = WITHDRAWN_NOTE) -> None:
+        super().__init__(request_id)
+        self.note = note
 
 
 class ChatTurn:
@@ -145,6 +150,9 @@ def tool_ok(result: Any) -> bool:
             return False
         if str(result.get("status") or "").lower() in ("denied", "error"):
             return False
+    if isinstance(result, str) and result.startswith("[Result from the '"):
+        # An MCP result: its header line, then the text (#155).
+        return not result.partition("\n")[2].startswith("Error")
     return True
 
 

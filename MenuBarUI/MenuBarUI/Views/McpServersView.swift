@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// One tool a connected MCP server offers (#69). Tools are off until the
@@ -178,12 +179,31 @@ final class McpServersViewModel: ObservableObject {
     }
 }
 
+/// Skyfall (https://github.com/PycKamil/skyfall), an app that clicks and types
+/// in other apps, as an MCP server (#155). `Skyfall --mcp` is its server.
+enum SkyfallPreset {
+    static let args = ["--mcp"]
+
+    /// The server command of the installed app; nil when it isn't installed.
+    static func command() -> String? {
+        guard let app = NSWorkspace.shared.urlForApplication(
+            withBundleIdentifier: "io.github.pyckamil.skyfall") else { return nil }
+        let path = app.appendingPathComponent("Contents/MacOS/Skyfall").path
+        return FileManager.default.isExecutableFile(atPath: path) ? path : nil
+    }
+
+    static func isAdded(_ servers: [McpServer]) -> Bool {
+        servers.contains { ($0.command as NSString).lastPathComponent == "Skyfall" && $0.args == args }
+    }
+}
+
 /// Self-contained "MCP servers" section: embed with `McpServersView()`
 /// (e.g. in Tool Manager under the tool list).
 struct McpServersView: View {
     @StateObject private var viewModel = McpServersViewModel()
     @State private var showAdd = false
     @State private var pendingRemove: McpServer?
+    @State private var skyfallCommand: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -192,6 +212,9 @@ struct McpServersView: View {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .appFont(.secondary)
                     .foregroundStyle(.orange)
+            }
+            if let command = skyfallCommand, !SkyfallPreset.isAdded(viewModel.servers) {
+                skyfallOffer(command)
             }
             if viewModel.servers.isEmpty {
                 Text("No MCP servers. Add a local (stdio) server to use another app's tools. New tools start switched off, and each call asks for your approval.")
@@ -215,7 +238,10 @@ struct McpServersView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .task { await viewModel.refresh() }
+        .task {
+            skyfallCommand = SkyfallPreset.command()
+            await viewModel.refresh()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .toolsChanged)) { _ in
             viewModel.refreshSoon()
         }
@@ -262,6 +288,27 @@ struct McpServersView: View {
             .help("Reload MCP servers")
             Button("Add…") { showAdd = true }
                 .controlSize(.small)
+        }
+    }
+
+    /// #155: fills in the command only. Every tool starts off, as for any server.
+    private func skyfallOffer(_ command: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Skyfall is installed").appFont(.body)
+                Text("Connect it to let the assistant click and type in your apps. In Skyfall, turn on Settings › Agents first. Then switch on look, open, click, type and press here. Each step still asks you.")
+                    .appFont(.secondary)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            Button("Connect Skyfall") {
+                Task {
+                    _ = await viewModel.addServer(
+                        name: "skyfall", command: command, args: SkyfallPreset.args, env: [:])
+                }
+            }
+            .controlSize(.small)
         }
     }
 

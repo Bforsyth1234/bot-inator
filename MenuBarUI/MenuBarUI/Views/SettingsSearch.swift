@@ -49,6 +49,7 @@ enum SettingsSectionID: String, CaseIterable, Hashable {
     case localModels
     // Features
     case dailyBrief, weeklyReport, meetingPrep, meetingNotes, quickAsk, watchMe, watches
+    case foreman
     // Delivery & iPhone
     case delivery, remote
     // Permissions & consent
@@ -120,6 +121,9 @@ enum SettingsSearch {
         SettingsEntry(id: .watches, category: .features, title: "Watch for…",
                       keywords: ["watch for", "watches", "alert", "notify", "monitor", "trigger",
                                  "look out"]),
+        SettingsEntry(id: .foreman, category: .features, title: "foreman-inator",
+                      keywords: ["github", "foreman", "issue", "issues", "pull request", "pr",
+                                 "review", "repository", "repo", "gh", "coding agent"]),
 
         // Delivery & iPhone
         SettingsEntry(id: .delivery, category: .delivery, title: "Delivery",
